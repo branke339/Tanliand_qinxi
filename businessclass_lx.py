@@ -14,15 +14,13 @@ from openpyxl import Workbook
 from PyQt6.QtWidgets import QTableWidgetItem
 from common.QMessageBoxTool import QMessageBoxDemo
 import tkinter as tk
-from log import operator_log
+from common.safe import logger
 
 # ==================== SQLAlchemy ORM 相关导入 ====================
-from sqlalchemy import create_engine, Column, Integer, String, DateTime, or_
+from sqlalchemy import create_engine, Column, Integer, String, DateTime, or_,Text,BigInteger
 from sqlalchemy.orm import declarative_base, sessionmaker
 from constant.constant import logger
 from database.connect_db import HOST, PORT, USERNAME, PASSWORD, DB_NAME
-
-ooperator = operator_log("dd1")
 
 # ==================== ORM 模型定义与数据库连接 ====================
 Base = declarative_base()
@@ -81,6 +79,15 @@ class MesConfigModel(Base):
     recipeid_codename = Column(String(100))
     mes_use = Column(String(10))
 
+
+class OperationLogModel(Base):
+    __tablename__ = 'operation_log'  # 替换为你真实的表名
+
+    ID = Column(BigInteger, primary_key=True, autoincrement=True)
+    operate_time = Column(DateTime, default=datetime.datetime.now)
+    operate_content = Column(Text)
+    operator = Column(String(255))
+    computer = Column(String(255))
 
 # 构建数据库连接 URL
 DB_URL = f"mysql+pymysql://{USERNAME}:{PASSWORD}@{HOST}:{PORT}/{DB_NAME}?charset=utf8mb4"
@@ -389,3 +396,28 @@ class MesService:
         except Exception as e:
             logger.error(f"【MES上报异常】URL: {url}, 错误: {str(e)}")
             return False, "Error", "-1", f"Exception: {str(e)}"
+
+class OperationLog:
+    def add_log(self, content: str):
+        with SessionLocal() as session:
+            try:
+                # 获取当前登录用户和电脑名
+                from common.state import state
+                import socket
+                user = state.hget("current_user", "username", "未登录用户")
+                pc_name = socket.gethostname()
+
+                log = OperationLogModel(
+                    operate_time=datetime.datetime.now(),
+                    operate_content=content,
+                    operator=user,
+                    computer=pc_name
+                )
+                session.add(log)
+                session.commit()
+                return True
+            except Exception as e:
+                session.rollback()
+                from common.safe import logger
+                logger.error(f"操作日志写入数据库失败: {e}")
+                return False

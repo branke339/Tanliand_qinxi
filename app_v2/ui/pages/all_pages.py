@@ -15,7 +15,7 @@ from argon2 import PasswordHasher
 from ui.pages.base_page import BasePage
 from ui.pages.placeholder_page import PlaceholderPage
 from i18n.translator import I18n
-from common.safe import safe_slot, logger, set_input_validator, require_permission
+from common.safe import safe_slot, logger, set_input_validator, require_permission, debug_thread
 from common.state import state, bind_checkable, bind_lineedit
 
 # UI 导入
@@ -29,7 +29,7 @@ from ui.pages.process1_ui import Ui_Form as Process1Ui
 from common.opc_service import OpcService
 from ui.pages.depth_ui import Ui_Form as DepthUi
 from ui.pages.temp_ui import Ui_Form as TempUi
-from common.safe import safe_slot, logger, debug_thread
+from businessclass_lx import OperationLog
 
 # 引入 PLC 字典
 from config.plc_tags import PLC_TAGS
@@ -110,8 +110,6 @@ class AlarmQueryWorker(QRunnable):
     @debug_thread
     def run(self):
         try:
-            import pydevd
-            pydevd.settrace(suspend=False, trace_only_current_thread=True)
             if self.model:
                 data = self.model.get_recent_alarms(hours=self.hours)
                 self.signals.finished.emit(data)
@@ -234,11 +232,11 @@ class CraneStatusPage(BasePage):
     def _bind_state(self):
         u = self.ui
         u.input_cycle_time.setReadOnly(False)
-        bind_lineedit(u.input_cycle_time, "crane.cycle_time")
+        bind_lineedit(u.input_cycle_time, "ui_params", "crane_cycle_time")
         set_input_validator(u.input_cycle_time, "int", 0, 9999)
         u.input_run_time.setReadOnly(True)
         u.input_wait_time.setReadOnly(False)
-        bind_lineedit(u.input_wait_time, "crane.wait_time")
+        bind_lineedit(u.input_wait_time, "ui_params", "crane_wait_time")
         set_input_validator(u.input_wait_time, "int", 0, 9999)
 
     @safe_slot
@@ -284,23 +282,18 @@ class ConductivityPage(BasePage):
         I18n.on_changed(self._refresh)
         self._refresh()
 
-        # ★ 只创建定时器，不在这里启动
         self.refresh_timer = QTimer(self)
         self.refresh_timer.timeout.connect(self._update_actual_values)
 
     def _rebuild_layout(self):
         u = self.ui
-
-        # 1. 收集并隐藏 ConductivityUi 原本生成的控件（保留你的原逻辑）
         widgets = [
             u.label_slot2_title, u.label_slot2_unit_title, u.label_slot2_upper, u.label_slot2_unit_upper,
-            u.input_slot2_upper,
-            u.label_slot2_actual, u.label_slot2_unit_actual, u.input_slot2_actual, u.label_slot2_lower,
-            u.label_slot2_unit_lower, u.input_slot2_lower,
+            u.input_slot2_upper, u.label_slot2_actual, u.label_slot2_unit_actual, u.input_slot2_actual,
+            u.label_slot2_lower, u.label_slot2_unit_lower, u.input_slot2_lower,
             u.label_slot4_title, u.label_slot4_unit_title, u.label_slot4_upper, u.label_slot4_unit_upper,
-            u.input_slot4_upper,
-            u.label_slot4_actual, u.label_slot4_unit_actual, u.input_slot4_actual, u.label_slot4_lower,
-            u.label_slot4_unit_lower, u.input_slot4_lower,
+            u.input_slot4_upper, u.label_slot4_actual, u.label_slot4_unit_actual, u.input_slot4_actual,
+            u.label_slot4_lower, u.label_slot4_unit_lower, u.input_slot4_lower,
         ]
         for w in widgets:
             w.setParent(None)
@@ -311,7 +304,6 @@ class ConductivityPage(BasePage):
             QWidget().setLayout(old)
             old.deleteLater()
 
-        # 2. 开始构建新的卡片布局
         outer = QVBoxLayout(self)
         outer.setContentsMargins(30, 20, 30, 30)
         outer.setSpacing(20)
@@ -319,7 +311,6 @@ class ConductivityPage(BasePage):
         main = QHBoxLayout()
         main.setSpacing(20)
 
-        # 创建左右两个高颜值卡片
         left_card = self._make_card("slot2", "2#槽电导率", "μS/cm")
         right_card = self._make_card("slot4", "4#槽PH", "PH")
 
@@ -328,18 +319,16 @@ class ConductivityPage(BasePage):
         outer.addLayout(main)
         outer.addStretch(1)
 
-        # 3. 底部返回按钮（完全恢复你原本的写法）
         bottom_layout = QHBoxLayout()
         bottom_layout.addStretch(1)
         self.btn_back = QPushButton(I18n.t("btn.back", "< 返回生产记录"))
         self.btn_back.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_back.setFixedSize(140, 36)
-        self.btn_back.setObjectName("ghostBtn")  # ★ 使用你原版的样式
+        self.btn_back.setObjectName("ghostBtn")
         self.btn_back.clicked.connect(self._on_back_clicked)
         bottom_layout.addWidget(self.btn_back)
         outer.addLayout(bottom_layout)
 
-        # 重新显示控件
         for w in widgets:
             w.show()
 
@@ -347,12 +336,10 @@ class ConductivityPage(BasePage):
         u = self.ui
         frame = QFrame()
         frame.setObjectName("card_frame")
-
         col_box = QVBoxLayout(frame)
         col_box.setContentsMargins(0, 0, 0, 15)
         col_box.setSpacing(15)
 
-        # 顶部标题栏
         header_frame = QFrame()
         header_frame.setObjectName("card_header")
         header_box = QHBoxLayout(header_frame)
@@ -413,10 +400,8 @@ class ConductivityPage(BasePage):
         btn_save.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_save.clicked.connect(lambda: self.on_save_modify(prefix))
         setattr(self, f"btn_save_{prefix}", btn_save)
-
         inner_layout.addWidget(btn_save)
         inner_layout.addStretch(1)
-
         return frame
 
     @safe_slot
@@ -431,8 +416,8 @@ class ConductivityPage(BasePage):
         if not state.conn:
             return
 
-        def get_val(addr):
-            tag_info = PLC_TAGS.get("monitor", {}).get(addr)
+        def get_val(alias_key):
+            tag_info = PLC_TAGS.get("monitor", {}).get(alias_key)
             if not tag_info:
                 return ""
             v = state.conn.hget("data_realtime", tag_info["redis"])
@@ -443,8 +428,8 @@ class ConductivityPage(BasePage):
             except:
                 return ""
 
-        self.ui.input_slot2_actual.setText(get_val("PLC1.DD1.D4525"))
-        self.ui.input_slot4_actual.setText(get_val("PLC1.DD1.D4530"))
+        self.ui.input_slot2_actual.setText(get_val("cond_2_actual"))
+        self.ui.input_slot4_actual.setText(get_val("ph_4_actual"))
 
     @safe_slot
     @require_permission("conductivity.edit", "修改电导率参数")
@@ -453,14 +438,14 @@ class ConductivityPage(BasePage):
             upper_val = self.ui.input_slot2_upper.text().strip()
             lower_val = self.ui.input_slot2_lower.text().strip()
             target_name = "2#槽电导率"
-            plc_upper_key = "PLC1.DD1.D4526"
-            plc_lower_key = "PLC1.DD1.D4527"
+            plc_upper_key = "cond_2_upper"
+            plc_lower_key = "cond_2_lower"
         else:
             upper_val = self.ui.input_slot4_upper.text().strip()
             lower_val = self.ui.input_slot4_lower.text().strip()
             target_name = "4#槽PH"
-            plc_upper_key = "PLC1.DD1.D4531"
-            plc_lower_key = "PLC1.DD1.D4532"
+            plc_upper_key = "ph_4_upper"
+            plc_lower_key = "ph_4_lower"
 
         if not upper_val or not lower_val:
             return QMessageBox.warning(self, "提示", "上限值和下限值不能为空！")
@@ -483,7 +468,6 @@ class ConductivityPage(BasePage):
 
     @safe_slot
     def _refresh(self, lang=None):
-        # 更新标题、按钮等文字
         u = self.ui
         u.label_slot2_title.setText(I18n.t("cond.slot2_title", "2#槽电导率"))
         u.label_slot4_title.setText(I18n.t("cond.slot4_title", "4#槽PH"))
@@ -501,9 +485,7 @@ class ConductivityPage(BasePage):
         if hasattr(self, 'btn_save_slot4'):
             self.btn_save_slot4.setText(I18n.t("btn.save_changes", "确定修改"))
 
-
     def on_leave(self):
-        # ★ 离开时停止定时器
         if hasattr(self, 'refresh_timer') and self.refresh_timer.isActive():
             self.refresh_timer.stop()
 
@@ -687,9 +669,9 @@ class WaterPage(BasePage):
             except:
                 return None
 
-        manual_map = {"2": "PLC1.DD1.M730", "4": "PLC1.DD1.M732", "5": "PLC1.DD1.M731", "7": "PLC1.DD1.M733"}
-        close_map = {"2": "PLC1.DD1.M740", "4": "PLC1.DD1.M742", "5": "PLC1.DD1.M741", "7": "PLC1.DD1.M743"}
-        flow_map = {"2": "PLC1.DD1.D4505", "4": "PLC1.DD1.D4510", "5": "PLC1.DD1.D4515", "7": "PLC1.DD1.D4520"}
+        manual_map = {"2": "slot2_manual", "4": "slot4_manual", "5": "slot5_manual", "7": "slot7_manual"}
+        close_map = {"2": "slot2_close", "4": "slot4_close", "5": "slot5_close", "7": "slot7_close"}
+        flow_map = {"2": "flow_2_actual", "4": "flow_4_actual", "5": "flow_5_actual", "7": "flow_7_actual"}
 
         for slot in self.SLOTS:
             actual_val = get_float("monitor", flow_map[slot])
@@ -708,7 +690,7 @@ class WaterPage(BasePage):
                         "background-color: #3b82f6; color: white; border-radius: 4px; font-weight: bold; border: none;")
                 else:
                     btn_m.setText(I18n.t("water.btn_manual", "手动"))
-                    btn_m.setStyleSheet("")  # 恢复给你的 QSS 控制
+                    btn_m.setStyleSheet("")
 
             val_c = get_float("water", close_map[slot])
             btn_c = getattr(self.ui, f"btn_card_slot{slot}_close")
@@ -724,7 +706,7 @@ class WaterPage(BasePage):
     @safe_slot
     @require_permission("water.control", "控制补水手动/自动")
     def on_manual_clicked(self, slot):
-        manual_map = {"2": "PLC1.DD1.M730", "4": "PLC1.DD1.M732", "5": "PLC1.DD1.M731", "7": "PLC1.DD1.M733"}
+        manual_map = {"2": "slot2_manual", "4": "slot4_manual", "5": "slot5_manual", "7": "slot7_manual"}
         addr = manual_map[slot]
         tag_info = PLC_TAGS.get("water", {}).get(addr)
         if not tag_info:
@@ -749,7 +731,7 @@ class WaterPage(BasePage):
     @safe_slot
     @require_permission("water.control", "控制补水开启/关闭")
     def on_close_clicked(self, slot):
-        close_map = {"2": "PLC1.DD1.M740", "4": "PLC1.DD1.M742", "5": "PLC1.DD1.M741", "7": "PLC1.DD1.M743"}
+        close_map = {"2": "slot2_close", "4": "slot4_close", "5": "slot5_close", "7": "slot7_close"}
         addr = close_map[slot]
         tag_info = PLC_TAGS.get("water", {}).get(addr)
         if not tag_info:
@@ -784,12 +766,14 @@ class WaterPage(BasePage):
         if reply == QMessageBox.StandardButton.No:
             return
 
-        upper_map = {"2": "PLC1.DD1.D4506", "4": "PLC1.DD1.D4511", "5": "PLC1.DD1.D4516", "7": "PLC1.DD1.D4521"}
-        lower_map = {"2": "PLC1.DD1.D4507", "4": "PLC1.DD1.D4512", "5": "PLC1.DD1.D4517", "7": "PLC1.DD1.D4522"}
+        upper_map = {"2": "flow_2_upper", "4": "flow_4_upper", "5": "flow_5_upper", "7": "flow_7_upper"}
+        lower_map = {"2": "flow_2_lower", "4": "flow_4_lower", "5": "flow_5_lower", "7": "flow_7_lower"}
         try:
             opc = OpcService()
             opc.write_tag("monitor", upper_map[slot], float(upper_val), task_name="water_edit")
             opc.write_tag("monitor", lower_map[slot], float(lower_val), task_name="water_edit")
+            log_content = f"【{slot}#补水】上限修改为: {upper_val}, 下限修改为: {lower_val}"
+            OperationLog().add_log(log_content)
             QMessageBox.information(self, "指令已提交", f"【{slot}#补水】修改指令已下发至后台。")
         except Exception as e:
             QMessageBox.critical(self, "失败", f"下发 PLC 失败: {e}")
@@ -803,7 +787,6 @@ class WaterPage(BasePage):
             getattr(u, f"btn_card_slot{slot}_manual").setText(I18n.t("water.btn_manual", "手动"))
             getattr(u, f"btn_card_slot{slot}_close").setText(I18n.t("water.btn_close", "关闭"))
 
-
         if hasattr(self, 'btn_back'):
             self.btn_back.setText(I18n.t("btn.back", "< 返回生产记录"))
         self._update_realtime_data()
@@ -816,12 +799,12 @@ class WaterPage(BasePage):
         if hasattr(self, 'refresh_timer') and not self.refresh_timer.isActive():
             self.refresh_timer.start(1000)
 
-        # 添加：补水按钮和修改按钮的权限控制
         self.apply_button_permissions({
             self.btn_save_slot2: "water.edit",
             self.btn_save_slot4: "water.edit",
             self.btn_save_slot5: "water.edit",
-            self.btn_save_slot7: "water.edit",})
+            self.btn_save_slot7: "water.edit",
+        })
         for slot in self.SLOTS:
             self.apply_button_permissions({
                 getattr(self.ui, f"btn_card_slot{slot}_manual"): "water.control",
@@ -981,7 +964,6 @@ class HeaterPage(BasePage):
     title_key = "page.heater"
     INPUTS = ("upper", "output", "range1", "range2", "reach", "manual", "lower")
 
-    # ★ 保留你需要的带空格文本
     LABELS_TEXT = {
         "status": "当 前 状 态",
         "upper": "上    限    值",
@@ -992,9 +974,6 @@ class HeaterPage(BasePage):
         "manual": "手 动 设 定 值",
         "lower": "下    限    值"
     }
-
-    HEAT_STATUS_KEY = "heater.slot7.heat"
-    AUTO_STATUS_KEY = "heater.slot7.auto"
 
     def setup_ui(self):
         self.ui = HeaterUi()
@@ -1024,18 +1003,15 @@ class HeaterPage(BasePage):
             QWidget().setLayout(old)
             old.deleteLater()
 
-        # ================= 页面主布局 =================
         main = QVBoxLayout(self)
         main.setContentsMargins(30, 20, 30, 30)
 
-        # ----- 内部卡片区域 -----
         card = QFrame()
         card.setObjectName("card_frame")
         card_layout = QVBoxLayout(card)
         card_layout.setContentsMargins(0, 0, 0, 15)
         card_layout.setSpacing(15)
 
-        # 标题
         header_frame = QFrame()
         header_frame.setObjectName("card_header")
         header_box = QHBoxLayout(header_frame)
@@ -1045,7 +1021,6 @@ class HeaterPage(BasePage):
         header_box.addWidget(u.heater_title, 1)
         card_layout.addWidget(header_frame)
 
-        # 内容区
         inner = QVBoxLayout()
         inner.setContentsMargins(15, 5, 15, 0)
         card_layout.addLayout(inner)
@@ -1054,7 +1029,6 @@ class HeaterPage(BasePage):
         grid.setHorizontalSpacing(15)
         grid.setVerticalSpacing(12)
 
-        # ----- 第一行：当前状态 + 按钮 -----
         lbl_status = u.heater_status
         lbl_status.setObjectName("card_row_label")
         lbl_status.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -1068,7 +1042,6 @@ class HeaterPage(BasePage):
         grid.addWidget(lbl_status, 0, 0)
         grid.addWidget(u.heater_btn_heat, 0, 2)
 
-        # ----- 循环生成输入行 -----
         for i, name in enumerate(self.INPUTS, start=1):
             lbl = getattr(u, f"heater_{name}")
             lbl.setObjectName("card_row_label")
@@ -1094,7 +1067,6 @@ class HeaterPage(BasePage):
         grid.setColumnStretch(2, 1)
         inner.addLayout(grid)
 
-        # ----- 卡片内部底部按钮（只有 自动 和 确定修改） -----
         btn_layout = QHBoxLayout()
         btn_layout.addStretch(1)
 
@@ -1118,7 +1090,6 @@ class HeaterPage(BasePage):
         main.addWidget(card)
         main.addStretch(1)
 
-        # ----- 卡片外部：单独一行的返回按钮（完全复刻前三个页面） -----
         bottom_layout = QHBoxLayout()
         bottom_layout.addStretch(1)
         self.btn_back = QPushButton(I18n.t("btn.back", "< 返回生产记录"))
@@ -1129,7 +1100,6 @@ class HeaterPage(BasePage):
         bottom_layout.addWidget(self.btn_back)
         main.addLayout(bottom_layout)
 
-        # 显示所有控件
         for w in widgets:
             w.show()
 
@@ -1142,7 +1112,7 @@ class HeaterPage(BasePage):
 
     def _bind_state(self):
         for name in self.INPUTS:
-            bind_lineedit(getattr(self.ui, f"heater_input_{name}"), f"heater.slot7.input.{name}")
+            bind_lineedit(getattr(self.ui, f"heater_input_{name}"), "ui_params", f"heater_slot7_input_{name}")
 
     @safe_slot
     def _on_back_clicked(self, *args):
@@ -1156,7 +1126,7 @@ class HeaterPage(BasePage):
         if not state.conn:
             return
 
-        heat_val = state.get(self.HEAT_STATUS_KEY, "0")
+        heat_val = state.hget("heater_status", "heat", "0")
         is_heating = str(heat_val) == "1"
 
         btn_heat = self.ui.heater_btn_heat
@@ -1166,7 +1136,7 @@ class HeaterPage(BasePage):
             I18n.t("heater.btn_heat_stop", "停止加热") if is_heating else I18n.t("heater.btn_heat_start", "开始加热"))
         btn_heat.blockSignals(False)
 
-        auto_val = state.get(self.AUTO_STATUS_KEY, "0")
+        auto_val = state.hget("heater_status", "auto", "0")
         is_auto = str(auto_val) == "1"
 
         btn_auto = self.ui.heater_btn_auto
@@ -1182,7 +1152,7 @@ class HeaterPage(BasePage):
         target_val = 1 if checked else 0
         try:
             if state.conn:
-                state.set(self.HEAT_STATUS_KEY, str(target_val))
+                state.hset("heater_status", "heat", str(target_val))
             self._update_heater_status()
         except Exception as e:
             logger.error(f"加热控制下发失败: {e}")
@@ -1194,7 +1164,7 @@ class HeaterPage(BasePage):
         target_val = 1 if checked else 0
         try:
             if state.conn:
-                state.set(self.AUTO_STATUS_KEY, str(target_val))
+                state.hset("heater_status", "auto", str(target_val))
             self._update_heater_status()
         except Exception as e:
             logger.error(f"自动控制下发失败: {e}")
@@ -1209,7 +1179,6 @@ class HeaterPage(BasePage):
         u = self.ui
         u.heater_title.setText(I18n.t("heater.title", "7#槽温度"))
 
-        # ★ 核心修复：走翻译通道，并去掉 /mA
         status_text = I18n.t("heater.status", self.LABELS_TEXT["status"]).replace("/mA", "").strip()
         u.heater_status.setText(status_text)
 
@@ -1222,7 +1191,6 @@ class HeaterPage(BasePage):
         if hasattr(self, 'btn_back'):
             self.btn_back.setText(I18n.t("btn.back", "< 返回生产记录"))
 
-        # 刷新按钮的文字状态
         self._update_heater_status()
 
     def on_leave(self):
@@ -1323,8 +1291,8 @@ class DripTimePage(BasePage):
 
     def _bind_state(self):
         for slot in self.SLOTS:
-            bind_lineedit(getattr(self.ui, f"left_value_{slot}"), f"drip.left.{slot}", default="")
-            bind_lineedit(getattr(self.ui, f"right_value_{slot}"), f"drip.right.{slot}", default="")
+            bind_lineedit(getattr(self.ui, f"left_value_{slot}"), "ui_params", f"drip_left_{slot}", default="")
+            bind_lineedit(getattr(self.ui, f"right_value_{slot}"), "ui_params", f"drip_right_{slot}", default="")
 
     @safe_slot
     def _refresh(self, lang=None):
@@ -1494,7 +1462,7 @@ class MonitorPage(BasePage):
     def _jump_to_conductivity(self):
         main_window = self.window()
         if hasattr(main_window, 'router'):
-            main_window.router.go("conductivity")
+            main_window.router.go("conductivity/PH")
     def _jump_to_water(self):
         main_window = self.window()
         if hasattr(main_window, 'router'):
@@ -1529,7 +1497,6 @@ class MonitorPage(BasePage):
 
     @safe_slot
     def _on_alarm_data_received(self, data):
-        # data 是 None 说明真的是 database 异常
         if data is None:
             self.alarm_fail_count += 1
             if self.table_alarm.rowCount() == 0 and not self.is_alarm_paused:
@@ -1541,22 +1508,20 @@ class MonitorPage(BasePage):
                 self.table_alarm.setSpan(0, 0, 1, 3)
             return
 
-        # data 不是 None，说明连接成功，重置失败次数
         self.alarm_fail_count = 0
         self.table_alarm.clearSpans()
 
-        # 如果是空列表 []，说明没数据，清空表格即可
         if not data:
             self.table_alarm.setRowCount(0)
             self._last_alarm_ids = []
             return
 
-        # 正常有数据的情况
         current_ids = [row["ID"] for row in data]
         if current_ids == self._last_alarm_ids:
             return
         self._last_alarm_ids = current_ids
         self._refresh_alarm_table(data)
+
     def _refresh_alarm_table(self, data):
         t = self.table_alarm
         t.setRowCount(0)
@@ -1604,8 +1569,8 @@ class MonitorPage(BasePage):
             if not state.conn:
                 return
 
-            def get_float(addr):
-                tag_info = PLC_TAGS.get("monitor", {}).get(addr)
+            def get_float(alias_key):
+                tag_info = PLC_TAGS.get("monitor", {}).get(alias_key)
                 if not tag_info:
                     return None
                 val = state.conn.hget("data_realtime", tag_info["redis"])
@@ -1616,10 +1581,10 @@ class MonitorPage(BasePage):
                 except ValueError:
                     return None
 
-            def check_status(act_addr, h_addr, l_addr):
-                act_val = get_float(act_addr)
-                h_val = get_float(h_addr)
-                l_val = get_float(l_addr)
+            def check_status(act_key, h_key, l_key):
+                act_val = get_float(act_key)
+                h_val = get_float(h_key)
+                l_val = get_float(l_key)
                 if act_val is None:
                     return "", "black"
                 is_alarm = False
@@ -1635,29 +1600,29 @@ class MonitorPage(BasePage):
 
             data_dict = {slot: {"flow": ("", "black"), "depth": ("", "black"), "temp": ("", "black"), "ph": ("", "black")} for slot in range(1, 8)}
 
-            if "PLC1.DD1.D4505" in PLC_TAGS.get("monitor", {}):
-                data_dict[2]["flow"] = check_status("PLC1.DD1.D4505", "PLC1.DD1.D4506", "PLC1.DD1.D4507")
-            if "PLC1.DD1.D4510" in PLC_TAGS.get("monitor", {}):
-                data_dict[4]["flow"] = check_status("PLC1.DD1.D4510", "PLC1.DD1.D4511", "PLC1.DD1.D4512")
-            if "PLC1.DD1.D4515" in PLC_TAGS.get("monitor", {}):
-                data_dict[5]["flow"] = check_status("PLC1.DD1.D4515", "PLC1.DD1.D4516", "PLC1.DD1.D4517")
-            if "PLC1.DD1.D4520" in PLC_TAGS.get("monitor", {}):
-                data_dict[7]["flow"] = check_status("PLC1.DD1.D4520", "PLC1.DD1.D4521", "PLC1.DD1.D4522")
+            if "flow_2_actual" in PLC_TAGS.get("monitor", {}):
+                data_dict[2]["flow"] = check_status("flow_2_actual", "flow_2_upper", "flow_2_lower")
+            if "flow_4_actual" in PLC_TAGS.get("monitor", {}):
+                data_dict[4]["flow"] = check_status("flow_4_actual", "flow_4_upper", "flow_4_lower")
+            if "flow_5_actual" in PLC_TAGS.get("monitor", {}):
+                data_dict[5]["flow"] = check_status("flow_5_actual", "flow_5_upper", "flow_5_lower")
+            if "flow_7_actual" in PLC_TAGS.get("monitor", {}):
+                data_dict[7]["flow"] = check_status("flow_7_actual", "flow_7_upper", "flow_7_lower")
 
-            if "PLC1.DD1.D6745" in PLC_TAGS.get("monitor", {}):
-                data_dict[1]["depth"] = check_status("PLC1.DD1.D6745", "PLC1.DD1.D6746", "PLC1.DD1.D6748")
-            if "PLC1.DD1.D6750" in PLC_TAGS.get("monitor", {}):
-                data_dict[6]["depth"] = check_status("PLC1.DD1.D6750", "PLC1.DD1.D6751", "PLC1.DD1.D6753")
+            if "depth_1_actual" in PLC_TAGS.get("monitor", {}):
+                data_dict[1]["depth"] = check_status("depth_1_actual", "depth_1_upper", "depth_1_lower")
+            if "depth_6_actual" in PLC_TAGS.get("monitor", {}):
+                data_dict[6]["depth"] = check_status("depth_6_actual", "depth_6_upper", "depth_6_lower")
 
-            if "PLC1.DD1.D4500" in PLC_TAGS.get("monitor", {}):
-                data_dict[7]["temp"] = check_status("PLC1.DD1.D4500", "PLC1.DD1.D4501", "PLC1.DD1.D4502")
+            if "temp_7_actual" in PLC_TAGS.get("monitor", {}):
+                data_dict[7]["temp"] = check_status("temp_7_actual", "temp_7_upper", "temp_7_lower")
 
-            if "PLC1.DD1.D4525" in PLC_TAGS.get("monitor", {}):
-                cond_str, cond_color = check_status("PLC1.DD1.D4525", "PLC1.DD1.D4526", "PLC1.DD1.D4527")
+            if "cond_2_actual" in PLC_TAGS.get("monitor", {}):
+                cond_str, cond_color = check_status("cond_2_actual", "cond_2_upper", "cond_2_lower")
                 if cond_str:
                     data_dict[2]["ph"] = (f"{cond_str}|", cond_color)
-            if "PLC1.DD1.D4530" in PLC_TAGS.get("monitor", {}):
-                ph_str, ph_color = check_status("PLC1.DD1.D4530", "PLC1.DD1.D4531", "PLC1.DD1.D4532")
+            if "ph_4_actual" in PLC_TAGS.get("monitor", {}):
+                ph_str, ph_color = check_status("ph_4_actual", "ph_4_upper", "ph_4_lower")
                 if ph_str:
                     data_dict[4]["ph"] = (f"|{ph_str}", ph_color)
 
@@ -1688,7 +1653,7 @@ class MonitorPage(BasePage):
             from common.state import state
             if not state.conn:
                 return
-            tag_info = PLC_TAGS.get("crane", {}).get("PLC1.DD1.D202")
+            tag_info = PLC_TAGS.get("crane", {}).get("car_position")
             if not tag_info:
                 return
             val_str = state.conn.hget("data_realtime", tag_info["redis"])
@@ -1800,7 +1765,7 @@ class UserManagePage(BasePage):
             self.table.setRowCount(0)
             return
 
-        current_user = state.get("app.user.current_user", "").strip()
+        current_user = state.hget("current_user", "username", "").strip()
         if current_user.lower() != "admin":
             rows = [r for r in rows if r.get("name", "").lower() != "admin" and r.get("role_name") != "系统管理员"]
 
@@ -1862,7 +1827,7 @@ class UserManagePage(BasePage):
         self.btn_edit.setText(I18n.t("user.btn_edit", "修改"))
         self.btn_del.setText(I18n.t("user.btn_del", "删除"))
         self.table.setHorizontalHeaderLabels([I18n.t("user.col_id", "ID"), I18n.t("user.col_name", "姓名"), I18n.t("user.col_workno", "工号"), I18n.t("user.col_dept", "部门"), I18n.t("user.col_role", "角色"), I18n.t("user.col_status", "状态"), I18n.t("user.col_time", "创建时间")])
-        # self.load_data()
+        self.load_data()
 
 
 class PermissionPage(BasePage):
@@ -1921,11 +1886,9 @@ class PermissionPage(BasePage):
                 page_item.setFlags(page_item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
                 page_item.setCheckState(0, Qt.CheckState.Unchecked)
 
-                # ★ 核心修改：从配置字典里读取子权限，自动生成复选框
                 if page_key in PAGE_PERMISSIONS:
                     for btn_name_key, btn_key in PAGE_PERMISSIONS[page_key]:
                         btn_item = QTreeWidgetItem(page_item)
-                        # 这里的 btn_name_key 是去翻译字典里找文字，如果没有就显示 btn_key
                         btn_item.setText(0, I18n.t(btn_name_key, btn_name_key))
                         btn_item.setData(0, Qt.ItemDataRole.UserRole, btn_key)
                         btn_item.setFlags(btn_item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
@@ -2055,8 +2018,8 @@ class UserEditDialog(QDialog):
         self.is_register = is_register
         self.user_manager = User()
         from config.menu import ROLE_LEVELS
-        self.curr_user = state.get("app.user.current_user", "").strip()
-        self.curr_role = state.get("app.user.current_role", "").strip()
+        self.curr_user = state.hget("current_user", "username", "").strip()
+        self.curr_role = state.hget("current_user", "role", "").strip()
         if self.curr_user.lower() == "admin":
             self.curr_level = 1
         else:
@@ -2103,9 +2066,9 @@ class UserEditDialog(QDialog):
 
         self.input_pwd = QLineEdit()
         if not self.user_id:
-            self.input_pwd.setPlaceholderText("请输入密码")
+            self.input_pwd.setPlaceholderText(I18n.t("user.ph_pwd_add", "请输入密码"))
         else:
-            self.input_pwd.setPlaceholderText("不填则不修改密码")
+            self.input_pwd.setPlaceholderText(I18n.t("user.ph_pwd_edit", "不填则不修改密码"))
         self.input_pwd.setEchoMode(QLineEdit.EchoMode.Password)
         self.input_pwd.setFixedHeight(35)
 
@@ -2116,7 +2079,7 @@ class UserEditDialog(QDialog):
         layout.addSpacing(10)
         btns = QHBoxLayout()
         if self.is_register:
-            btn_ok_text = "注 册"
+            btn_ok_text = I18n.t("user.btn_register", "注 册")
         else:
             btn_ok_text = I18n.t("user.btm_save", "保 存")
         btn_ok = QPushButton(btn_ok_text)
@@ -2170,6 +2133,9 @@ class UserEditDialog(QDialog):
             if pwd:
                 update_data["password"] = _PH.hash(pwd)
             if self.user_manager.update_user(self.user_id, update_data):
+                log_content = f"修改用户信息: ID={self.user_id}, 姓名={name}, 部门={dept}, 角色={role}"
+                if pwd: log_content += " (重置了密码)"
+                OperationLog().add_log(log_content)
                 self.accept()
             else:
                 QMessageBox.critical(self, "失败", "修改失败！")
@@ -2177,6 +2143,9 @@ class UserEditDialog(QDialog):
             if not pwd:
                 return QMessageBox.warning(self, "提示", "密码不能为空！")
             if self.user_manager.add_user(name, workno, dept, role, _PH.hash(pwd), user_status=1):
+                if self.user_manager.add_user:
+                    QMessageBox.information(self, "成功", "注册成功！")
+                    self._load_user_data()
                 self.accept()
             else:
                 QMessageBox.critical(self, "失败", "注册失败，工号或姓名可能已存在！")
@@ -2307,7 +2276,7 @@ class MesConfigPage(BasePage):
         self.btn_mes_offline.setText(I18n.t("mes.btn_offline", "MES离线"))
         self.btn_save.setText(I18n.t("mes.btn_save", "保存"))
         if not self.mes_thread or not self.mes_thread.isRunning():
-            if state.get("mes.status") == "online":
+            if state.hget("mes_status", "status", "offline") == "online":
                 self._set_online_color(True)
             else:
                 self.btn_mes_online.setText(I18n.t("mes.btn_online", "MES上线"))
@@ -2320,12 +2289,12 @@ class MesConfigPage(BasePage):
     @safe_slot
     def on_enter(self):
         self.apply_button_permissions({
-            self.btn_mes_online: "mes.online",    # ★ 删掉 self.ui.
-            self.btn_mes_offline: "mes.offline",  # ★ 删掉 self.ui.
+            self.btn_mes_online: "mes.online",
+            self.btn_mes_offline: "mes.offline",
             self.btn_save: "mes.save"
         })
         self._load_config()
-        if str(state.get("mes.status", "offline")).strip().lower() == "online":
+        if str(state.hget("mes_status", "status", "offline")).strip().lower() == "online":
             self._set_online_color(True)
             self.input_result.setText("success")
             self.input_resultcode.setText("200")
@@ -2351,10 +2320,10 @@ class MesConfigPage(BasePage):
     def _on_save(self, *args):
         update_data = {"mes_url": self.inputs["input_url"].text().strip(), "eqpno": self.inputs["input_eqpno"].text().strip(), "log_path": self.inputs["input_logpath"].text().strip(), "eqp_refresh_interval": self.inputs["input_interval"].text().strip(), "recipeid_codename": self.inputs["input_recipe"].text().strip(), "mes_use": self.inputs["input_use"].text().strip()}
         if MesConfig().update_config(update_data):
-            if state.get("mes.status") == "online":
-                state.set("mes.url", update_data["mes_url"])
-                state.set("mes.eqpno", update_data["eqpno"])
-                state.set("mes.interval", update_data["eqp_refresh_interval"])
+            if state.hget("mes_status", "status", "offline") == "online":
+                state.hset("mes_status", "url", update_data["mes_url"])
+                state.hset("mes_status", "eqpno", update_data["eqpno"])
+                state.hset("mes_status", "interval", update_data["eqp_refresh_interval"])
             QMessageBox.information(self, I18n.t("msg.success", "成功"), "MES配置已成功保存到数据库！")
         else:
             QMessageBox.critical(self, I18n.t("msg.error", "失败"), "MES配置保存失败，请查看日志！")
@@ -2362,7 +2331,7 @@ class MesConfigPage(BasePage):
     @safe_slot
     @require_permission("mes.online", "MES上线")
     def _on_mes_online(self, *args):
-        if str(state.get("mes.status", "offline")).strip().lower() == "online":
+        if str(state.hget("mes_status", "status", "offline")).strip().lower() == "online":
             return QMessageBox.information(self, "提示", "MES 当前已在线，无需重复上线。")
         if self.mes_thread and self.mes_thread.isRunning():
             return
@@ -2370,7 +2339,7 @@ class MesConfigPage(BasePage):
         eqpno = self.inputs["input_eqpno"].text().strip()
         if not url or not eqpno:
             return QMessageBox.warning(self, I18n.t("msg.warning", "提示"), I18n.t("mes.msg_empty", "URL 或 EQPNO 不能为空"))
-        state.set("mes.auto_reconnect", "true")
+        state.hset("mes_status", "auto_reconnect", "true")
         self.btn_mes_online.setEnabled(False)
         self.btn_mes_online.setStyleSheet("")
         self.btn_mes_online.setText(I18n.t("mes.btn_connecting", "连接中..."))
@@ -2389,15 +2358,15 @@ class MesConfigPage(BasePage):
         self.input_resultmsg.setText(msg)
         if success:
             self._set_online_color(True)
-            state.set("mes.status", "online")
-            state.set("mes.offline_reason", "")
-            state.set("mes.url", self.inputs["input_url"].text().strip())
-            state.set("mes.eqpno", self.inputs["input_eqpno"].text().strip())
-            state.set("mes.interval", self.inputs["input_interval"].text().strip())
+            state.hset("mes_status", "status", "online")
+            state.hset("mes_status", "offline_reason", "")
+            state.hset("mes_status", "url", self.inputs["input_url"].text().strip())
+            state.hset("mes_status", "eqpno", self.inputs["input_eqpno"].text().strip())
+            state.hset("mes_status", "interval", self.inputs["input_interval"].text().strip())
             QMessageBox.information(self, I18n.t("msg.success", "成功"), I18n.t("mes.msg_online_ok", "MES 上线成功！"))
         else:
             self._set_online_color(False)
-            state.set("mes.status", "offline")
+            state.hset("mes_status", "status", "offline")
             QMessageBox.critical(self, I18n.t("msg.error", "失败"), f"{I18n.t('mes.msg_online_fail', 'MES 上线失败')}\n{msg}")
         if self.mes_thread:
             self.mes_thread.deleteLater()
@@ -2406,9 +2375,9 @@ class MesConfigPage(BasePage):
     @safe_slot
     @require_permission("mes.offline", "MES离线")
     def _on_mes_offline(self, *args):
-        state.set("mes.status", "offline")
-        state.set("mes.auto_reconnect", "false")
-        state.set("mes.offline_reason", "manual")
+        state.hset("mes_status", "status", "offline")
+        state.hset("mes_status", "auto_reconnect", "false")
+        state.hset("mes_status", "offline_reason", "manual")
         self._set_online_color(False)
         self.input_result.setText("Offline")
         self.input_resultcode.setText("200")
@@ -2420,10 +2389,9 @@ class DepthPage(BasePage):
     SLOTS = ("4", "7")
     ROWS = ("upper", "actual", "lower")
 
-    # ★ 配置真实的 PLC 地址（请去 plc_tags.py 核对并修改这里的地址）
-    ACTUAL_MAP = {"4": "PLC1.DD1.D6745", "7": "PLC1.DD1.D6750"}
-    UPPER_MAP = {"4": "PLC1.DD1.D6746", "7": "PLC1.DD1.D6751"}
-    LOWER_MAP = {"4": "PLC1.DD1.D6748", "7": "PLC1.DD1.D6753"}
+    ACTUAL_MAP = {"4": "depth_1_actual", "7": "depth_6_actual"}
+    UPPER_MAP = {"4": "depth_1_upper", "7": "depth_6_upper"}
+    LOWER_MAP = {"4": "depth_1_lower", "7": "depth_6_lower"}
 
     def setup_ui(self):
         self.ui = DepthUi()
@@ -2434,14 +2402,11 @@ class DepthPage(BasePage):
         I18n.on_changed(self._refresh)
         self._refresh()
 
-        # 只创建定时器，不启动
         self.refresh_timer = QTimer(self)
         self.refresh_timer.timeout.connect(self._update_realtime_data)
 
     def _build_layout(self):
         u = self.ui
-
-        # 清理幽灵控件
         ghost_names = ["label_unit_title", "label_row_upper", "label_row_actual", "label_row_lower",
                        "label_col_slot4", "label_col_slot7"]
         for name in ghost_names:
@@ -2471,13 +2436,12 @@ class DepthPage(BasePage):
         main.addLayout(grid_layout)
         main.addStretch(1)
 
-        # ★ 底部返回按钮（补齐了这个，它就出来了）
         bottom_layout = QHBoxLayout()
         bottom_layout.addStretch(1)
         self.btn_back = QPushButton(I18n.t("btn.back", "< 返回生产记录"))
         self.btn_back.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_back.setFixedSize(140, 36)
-        self.btn_back.setObjectName("ghostBtn")  # ★ 改回全局样式
+        self.btn_back.setObjectName("ghostBtn")
         self.btn_back.clicked.connect(self._on_back_clicked)
         bottom_layout.addWidget(self.btn_back)
         main.addLayout(bottom_layout)
@@ -2517,13 +2481,12 @@ class DepthPage(BasePage):
             row_layout = QHBoxLayout()
             row_layout.setSpacing(8)
 
-            # ★ 核心修改：初始化时给一个空字符串，保存到 self 字典里
             lbl = QLabel("")
             lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
             lbl.setObjectName("card_row_label")
             if not hasattr(self, "_row_labels_dict"):
                 self._row_labels_dict = {}
-            self._row_labels_dict[f"{slot}_{rk}"] = lbl  # 存下来供刷新使用
+            self._row_labels_dict[f"{slot}_{rk}"] = lbl
 
             unit2 = QLabel("mm")
             unit2.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -2612,15 +2575,12 @@ class DepthPage(BasePage):
     def _refresh(self, lang=None):
         u = self.ui
         for slot in self.SLOTS:
-            # 刷新标题
             title_text = I18n.t(f"depth.title_slot{slot}", f"{slot}#槽深度")
             getattr(u, f"label_card_slot{slot}_title").setText(title_text)
 
-            # 刷新保存按钮
             save_text = I18n.t("btn.save_changes", "确定修改")
             getattr(self, f"btn_save_slot{slot}").setText(save_text)
 
-            # ★ 核心修改：遍历并刷新刚才存下来的每一行标签
             for rk in self.ROWS:
                 lbl = self._row_labels_dict.get(f"{slot}_{rk}")
                 if lbl:
@@ -2631,7 +2591,6 @@ class DepthPage(BasePage):
                     elif rk == "lower":
                         lbl.setText(I18n.t("cond.lower", "下限值"))
 
-        # 刷新返回按钮
         if hasattr(self, 'btn_back'):
             self.btn_back.setText(I18n.t("btn.back", "< 返回生产记录"))
 
@@ -2660,15 +2619,10 @@ class DepthPage(BasePage):
 class TemperaturePage(BasePage):
     title_key = "page.temp"
 
-    # ★ 这里配置真实的 Redis/PLC 键名
-    STATUS_KEY = "temp.slot7.heating"  # 假设加热状态存在这里 (1=加热中, 0=停止)
-    TEMP_CTRL_KEY = "temp.slot7.auto"  # 假设温控(自动/手动)状态存在这里
-
-    # 输入框对应的 PLC 地址（请根据实际情况修改）
-    UPPER_MAP = "PLC1.DD1.D4600"
-    SET_MAP = "PLC1.DD1.D4601"
-    ACTUAL_MAP = "PLC1.DD1.D4602"
-    LOWER_MAP = "PLC1.DD1.D4603"
+    UPPER_MAP = "temp_7_upper"
+    SET_MAP = "temp_7_set"
+    ACTUAL_MAP = "temp_7_actual"
+    LOWER_MAP = "temp_7_lower"
 
     def setup_ui(self):
         self.ui = TempUi()
@@ -2678,7 +2632,6 @@ class TemperaturePage(BasePage):
         I18n.on_changed(self._refresh)
         self._refresh()
 
-        # 定时器，用于每秒刷新实际值和按钮状态
         self.refresh_timer = QTimer(self)
         self.refresh_timer.timeout.connect(self._update_realtime_data)
 
@@ -2690,14 +2643,11 @@ class TemperaturePage(BasePage):
 
     @safe_slot
     def _update_realtime_data(self):
-        """每秒刷新状态和实际值"""
         from common.state import state
         if not state.conn:
             return
 
-        # 1. 刷新按钮状态
-        # 假设 1 为加热中，0 为停止
-        heat_val = state.get(self.STATUS_KEY, "0")
+        heat_val = state.hget("temp_status", "heating", "0")
         is_heating = str(heat_val) == "1"
 
         btn_heat = self.ui.btn_heat
@@ -2707,8 +2657,7 @@ class TemperaturePage(BasePage):
             I18n.t("temp.btn_heat_stop", "停止加热") if is_heating else I18n.t("temp.btn_heat_start", "开始加热"))
         btn_heat.blockSignals(False)
 
-        # 温控按钮状态 (1=自动, 0=手动)
-        ctrl_val = state.get(self.TEMP_CTRL_KEY, "0")
+        ctrl_val = state.hget("temp_status", "auto", "0")
         is_auto = str(ctrl_val) == "1"
 
         btn_ctrl = self.ui.btn_temp_control
@@ -2717,9 +2666,7 @@ class TemperaturePage(BasePage):
         btn_ctrl.setText(I18n.t("temp.btn_auto", "自动") if is_auto else I18n.t("temp.btn_manual", "手动"))
         btn_ctrl.blockSignals(False)
 
-        # 2. 刷新实际值
-        actual_val = state.conn.hget("data_realtime", self.ACTUAL_MAP)
-        # 如果找不到数据或者数据无效，不更新（避免闪烁），或者你可以选择显示空字符串
+        actual_val = state.conn.hget("data_realtime", PLC_TAGS.get("monitor", {}).get(self.ACTUAL_MAP)["redis"])
         if actual_val and str(actual_val) not in ("None", "NULL", "init", ""):
             try:
                 self.ui.inputs["actual"].setText(f"{float(actual_val):.2f}")
@@ -2731,13 +2678,9 @@ class TemperaturePage(BasePage):
         from common.state import state
         target_val = 1 if checked else 0
         try:
-            # 这里写你的 PLC 写入逻辑
-            # OpcService().write_tag("temp", "PLC_ADDR", target_val, task_name="temp_heat")
-
-            # 为了让你直接看到效果，这里先用 Redis 模拟下发
             if state.conn:
-                state.set(self.STATUS_KEY, str(target_val))
-            self._update_realtime_data()  # 立即更新 UI
+                state.hset("temp_status", "heating", str(target_val))
+            self._update_realtime_data()
         except Exception as e:
             logger.error(f"加热控制失败: {e}")
 
@@ -2746,9 +2689,8 @@ class TemperaturePage(BasePage):
         from common.state import state
         target_val = 1 if checked else 0
         try:
-            # 为了让你直接看到效果，这里先用 Redis 模拟下发
             if state.conn:
-                state.set(self.TEMP_CTRL_KEY, str(target_val))
+                state.hset("temp_status", "auto", str(target_val))
             self._update_realtime_data()
         except Exception as e:
             logger.error(f"温控切换失败: {e}")
@@ -2770,9 +2712,9 @@ class TemperaturePage(BasePage):
 
         try:
             opc = OpcService()
-            opc.write_tag("temp", self.UPPER_MAP, float(upper_val), task_name="temp_edit")
-            opc.write_tag("temp", self.SET_MAP, float(set_val), task_name="temp_edit")
-            opc.write_tag("temp", self.LOWER_MAP, float(lower_val), task_name="temp_edit")
+            opc.write_tag("monitor", self.UPPER_MAP, float(upper_val), task_name="temp_edit")
+            opc.write_tag("monitor", self.SET_MAP, float(set_val), task_name="temp_edit")
+            opc.write_tag("monitor", self.LOWER_MAP, float(lower_val), task_name="temp_edit")
             QMessageBox.information(self, "成功", "温度参数已下发至 PLC。")
         except Exception as e:
             logger.error(f"温度参数下发失败: {e}")
@@ -2786,7 +2728,6 @@ class TemperaturePage(BasePage):
 
     @safe_slot
     def _refresh(self, lang=None):
-        # 刷新文字翻译
         self.ui.label_title.setText(I18n.t("temp.title", "7#槽温度"))
         self.ui.label_status.setText(I18n.t("temp.status", "当前状态"))
         self.ui.labels["upper"].setText(I18n.t("temp.upper", "上限值"))
@@ -2795,13 +2736,12 @@ class TemperaturePage(BasePage):
         self.ui.labels["lower"].setText(I18n.t("temp.lower", "下限值"))
         self.ui.btn_save.setText(I18n.t("btn.save_changes", "确定修改"))
         self.ui.btn_back.setText(I18n.t("btn.back", "< 返回"))
-        # self._update_realtime_data()
+
         is_heating = self.ui.btn_heat.isChecked()
         self.ui.btn_heat.setText(
             I18n.t("temp.btn_heat_stop", "停止加热") if is_heating else I18n.t("temp.btn_heat_start", "开始加热")
         )
 
-        # 刷新温控按钮
         is_auto = self.ui.btn_temp_control.isChecked()
         self.ui.btn_temp_control.setText(
             I18n.t("temp.btn_auto", "自动") if is_auto else I18n.t("temp.btn_manual", "手动")
@@ -2833,13 +2773,10 @@ PAGE_REGISTRY = {
     "water": WaterPage,
     "conductivity/PH": ConductivityPage,
     "depth": DepthPage,
-    "temp": TemperaturePage,
+    "drip_time": DripTimePage,
     "heater": HeaterPage,
+    "temp": TemperaturePage,
     "user_manage": UserManagePage,
     "perm_manage": PermissionPage,
     "mes_config": MesConfigPage,
-    "manual": _ph("page.manual"),
-    "io_info": _ph("page.io_info"),
-    "dip_time": _ph("page.dip_time"),
-    "password": _ph("page.password"),
 }

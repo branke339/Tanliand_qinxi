@@ -103,22 +103,19 @@ class GlobalMesHeartbeat(QObject):
         logger.info("【全局 MES 心跳】服务已启动。")
 
     def _check_heartbeat(self):
-        status = state.get("mes.status", "offline")
-
+        status = state.hget("mes_status", "status", "offline")
         if status == "online":
             self._handle_online_heartbeat()
-        elif status == "offline" and state.get("mes.auto_reconnect") == "true":
+        elif status == "offline" and state.hget("mes_status", "auto_reconnect", "false") == "true":
             self._handle_auto_reconnect()
 
     def _handle_online_heartbeat(self):
-        """处理在线状态下的心跳上报"""
-        url = state.get("mes.url", "")
-        eqpno = state.get("mes.eqpno", "")
+        url = state.hget("mes_status", "url", "")
+        eqpno = state.hget("mes_status", "eqpno", "")
         try:
-            interval = int(state.get("mes.interval", "300"))
+            interval = int(state.hget("mes_status", "interval", "300"))
         except (ValueError, TypeError):
             interval = 300
-
         if not url or not eqpno:
             return
 
@@ -135,9 +132,8 @@ class GlobalMesHeartbeat(QObject):
             self._do_sample_and_upload(url, eqpno, interval)
 
     def _handle_auto_reconnect(self):
-        """处理掉线状态下的自动重连"""
-        url = state.get("mes.url", "")
-        eqpno = state.get("mes.eqpno", "")
+        url = state.hget("mes_status", "url", "")
+        eqpno = state.hget("mes_status", "eqpno", "")
         if not url or not eqpno:
             return
 
@@ -157,9 +153,9 @@ class GlobalMesHeartbeat(QObject):
     def _on_reconnect_result(self, success, msg):
         if success:
             logger.info("【全局 MES 心跳】✅ 自动重连成功！恢复在线状态。")
-            state.set("mes.status", "online")
+            state.hset("mes_status", "status", "online")
             self.fail_count = 0
-            self.last_upload_time = 0  # 重置时间，重连成功后立刻发一条状态
+            self.last_upload_time = 0
         else:
             logger.warning(f"【全局 MES 心跳】❌ 自动重连失败: {msg}，15秒后重试。")
 
@@ -201,7 +197,7 @@ class GlobalMesHeartbeat(QObject):
         payload = {
             "TransactionName": "EQPSTATUS",
             "EqpNo": eqpno,
-            "UserID": state.get("app.user.current_workno", "Operator"),
+            "UserID": state.hget("current_user", "workno", "Operator"),
             "CycleTime": "",
             "StatusCode": "0",
             "OutPutQty": "",
@@ -226,8 +222,8 @@ class GlobalMesHeartbeat(QObject):
             logger.warning(f"【全局 MES 心跳】上报失败({self.fail_count}/3): {msg}")
             if self.fail_count >= 3:
                 logger.error("【全局 MES 心跳】连续3次失败，判定为掉线！切换为离线状态并等待自动重连。")
-                state.set("mes.status", "offline")
-                state.set("mes.offline_reason", "auto")
+                state.hset("mes_status", "status", "offline")
+                state.hset("mes_status", "offline_reason", "auto")
                 self.fail_count = 0
                 self.last_upload_time = 0
 
@@ -239,6 +235,7 @@ def main():
         install_global_hooks()
 
         I18n.load_from_storage()
+        I18n.set_debug(sys.gettrace() is not None)
 
         if not check_single_instance():
             QMessageBox.warning(None, "提示", "程序已在运行中，无法重复打开！")
@@ -252,7 +249,7 @@ def main():
         try:
             win = MainWindow()
             win.global_mes_heartbeat = global_mes_heartbeat
-            win.show()
+            win.showMaximized()
         except Exception as e:
             logger.critical("主窗口创建失败", exc_info=True)
             QMessageBox.critical(None, "启动失败", f"主窗口创建失败：\n{e}")
