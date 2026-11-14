@@ -19,7 +19,7 @@ from common.safe import safe_slot, logger, debug_thread
 
 init_logger()
 
-# ★ 让底层通讯日志闭嘴
+
 logging.getLogger("opcua").setLevel(logging.WARNING)
 logging.getLogger("opcua.client").setLevel(logging.WARNING)
 
@@ -238,7 +238,8 @@ def main():
         I18n.set_debug(sys.gettrace() is not None)
 
         if not check_single_instance():
-            QMessageBox.warning(None, "提示", "程序已在运行中，无法重复打开！")
+            QMessageBox.warning(None, I18n.t("msg.warning", "提示"),
+                                I18n.t("msg.app_running", "程序已在运行中，无法重复打开！"))
             return 0
 
         load_style(app)
@@ -252,16 +253,17 @@ def main():
             win.showMaximized()
         except Exception as e:
             logger.critical("主窗口创建失败", exc_info=True)
-            QMessageBox.critical(None, "启动失败", f"主窗口创建失败：\n{e}")
+            QMessageBox.critical(None, I18n.t("msg.startup_failed", "启动失败"),
+                                 I18n.t("msg.mainwindow_create_fail",
+                                        "主窗口创建失败：\n{err}").format(err=e))
             return 1
-
         code = app.exec()
         logger.info(f"========== 程序退出 code={code} ==========")
         return code
     except Exception as e:
         logger.critical("main() 异常", exc_info=True)
         try:
-            QMessageBox.critical(None, "启动失败", f"{e}")
+            QMessageBox.critical(None, I18n.t("msg.startup_failed", "启动失败"), f"{e}")
         except Exception:
             pass
         return 1

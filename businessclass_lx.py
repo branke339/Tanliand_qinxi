@@ -15,6 +15,7 @@ from PyQt6.QtWidgets import QTableWidgetItem
 from common.QMessageBoxTool import QMessageBoxDemo
 import tkinter as tk
 from common.safe import logger
+from alchemica import sync_sql_logger
 
 # ==================== SQLAlchemy ORM 相关导入 ====================
 from sqlalchemy import create_engine, Column, Integer, String, DateTime, or_,Text,BigInteger
@@ -36,7 +37,7 @@ class AlarmEventDetailModel(Base):
     equipment_name = Column(String)
     alarm_type = Column(String)
     alarm_name = Column(String)
-    alarm_start_time = Column(DateTime)
+    alarm_start_time =  Column(DateTime, index=True)
     alarm_end_time = Column(DateTime)
     alarm_duration_time = Column(String)
     alarm_class_code = Column(String)
@@ -86,8 +87,40 @@ class OperationLogModel(Base):
     ID = Column(BigInteger, primary_key=True, autoincrement=True)
     operate_time = Column(DateTime, default=datetime.datetime.now)
     operate_content = Column(Text)
+    old_value = Column(Text)   # ★ 新增：修改前
+    new_value = Column(Text)
     operator = Column(String(255))
     computer = Column(String(255))
+
+class MenuGroupModel(Base):
+    """菜单分组"""
+    __tablename__ = 'menu_groups'
+
+    id         = Column(Integer, primary_key=True, autoincrement=True)
+    group_key  = Column(String(64), unique=True, nullable=False)
+    sort_order = Column(Integer, default=0)
+
+
+class MenuPageModel(Base):
+    """菜单页面"""
+    __tablename__ = 'menu_pages'
+
+    id          = Column(Integer, primary_key=True, autoincrement=True)
+    page_key    = Column(String(64), unique=True, nullable=False)
+    display_key = Column(String(128), nullable=False)
+    group_id    = Column(Integer, nullable=False)
+    sort_order  = Column(Integer, default=0)
+
+
+class PageButtonModel(Base):
+    """页面按钮权限"""
+    __tablename__ = 'page_buttons'
+
+    id          = Column(Integer, primary_key=True, autoincrement=True)
+    perm_key    = Column(String(64), unique=True, nullable=False)
+    page_key    = Column(String(64), nullable=False)
+    display_key = Column(String(128), nullable=False)
+    sort_order  = Column(Integer, default=0)
 
 # 构建数据库连接 URL
 DB_URL = f"mysql+pymysql://{USERNAME}:{PASSWORD}@{HOST}:{PORT}/{DB_NAME}?charset=utf8mb4"
@@ -148,6 +181,7 @@ def export_xls(Atablewidget, Afilename):
 
 class Alarm_event_detail(object):
 
+    @sync_sql_logger(explain_plan=True, critical_time=1.0)
     def query_alarm_name(self, Akeyword, Astart_time, Aend_time):
         """使用 SQLAlchemy ORM 查询告警事件"""
         try:
@@ -168,6 +202,10 @@ class Alarm_event_detail(object):
                     AlarmEventDetailModel.alarm_start_time <= end_dt
                 )
                 query = query.order_by(AlarmEventDetailModel.ID.desc())
+                compiled_sql = query.statement.compile(
+                    dialect=session.bind.dialect,
+                    compile_kwargs={"literal_binds": True}
+                )
                 results = query.all()
                 return [to_dict(row) for row in results]
 
@@ -398,10 +436,10 @@ class MesService:
             return False, "Error", "-1", f"Exception: {str(e)}"
 
 class OperationLog:
-    def add_log(self, content: str):
+    # ★ 增加 old_value 和 new_value 参数，默认值为空
+    def add_log(self, content: str, old_value: str = "", new_value: str = ""):
         with SessionLocal() as session:
             try:
-                # 获取当前登录用户和电脑名
                 from common.state import state
                 import socket
                 user = state.hget("current_user", "username", "未登录用户")
@@ -410,6 +448,8 @@ class OperationLog:
                 log = OperationLogModel(
                     operate_time=datetime.datetime.now(),
                     operate_content=content,
+                    old_value=old_value,   # ★ 写入数据库
+                    new_value=new_value,   # ★ 写入数据库
                     operator=user,
                     computer=pc_name
                 )
@@ -421,3 +461,41 @@ class OperationLog:
                 from common.safe import logger
                 logger.error(f"操作日志写入数据库失败: {e}")
                 return False
+
+
+class MenuRepo:
+    """菜单/权限查询"""
+
+    @staticmethod
+    def get_menu_tree():
+        """
+        返回和原来 MENU_TREE 相同的结构：
+        [("menu.main", [("page.monitor", "monitor"), ...]), ...]
+        """
+        with SessionLocal() as session:
+            groups = session.query(MenuGroupModel).order_by(MenuGroupModel.sort_order).all()
+            result = []
+            for g in groups:
+                pages = (
+                    session.query(MenuPageModel)
+                    .filter(MenuPageModel.group_id == g.id)
+                    .order_by(MenuPageModel.sort_order)
+                    .all()
+                )
+                result.append((
+                    g.group_key,
+                    [(p.display_key, p.page_key) for p in pages]
+                ))
+            return result
+
+    @staticmethod
+    def get_buttons_by_page(page_key):
+        """返回 [(display_key, perm_key), ...]"""
+        with SessionLocal() as session:
+            rows = (
+                session.query(PageButtonModel)
+                .filter(PageButtonModel.page_key == page_key)
+                .order_by(PageButtonModel.sort_order)
+                .all()
+            )
+            return [(r.display_key, r.perm_key) for r in rows]
