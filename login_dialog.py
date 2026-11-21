@@ -10,7 +10,7 @@ from argon2.exceptions import VerificationError
 
 from common.state import state
 from common.safe import logger
-from i18n.translator import I18n
+from translator import I18n
 
 # ============================================================
 # 密码哈希器（与注册端参数保持一致）
@@ -253,7 +253,7 @@ class LoginDialog(QDialog):
         )
 
     def _on_register_click(self):
-        from ui.pages.all_pages import UserEditDialog
+        from all_pages import UserEditDialog
         dialog = UserEditDialog(self, is_register=True)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             QMessageBox.information(self, I18n.t("login.msg_reg_title", "注册成功"),

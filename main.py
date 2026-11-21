@@ -9,12 +9,12 @@ from PyQt6.QtWidgets import QApplication, QMessageBox
 from PyQt6.QtGui import QFont
 from PyQt6.QtCore import QTimer, QThread, QObject, pyqtSignal
 
-from common.safe import init_logger, install_global_hooks, logger, safe_slot
+from common.safe import init_logger, install_global_hooks
 from common.state import state
-from i18n.translator import I18n
+from translator import I18n
 
 from businessclass_lx import MesService
-from ui.main_window import MainWindow
+from main_window import MainWindow
 from common.safe import safe_slot, logger, debug_thread
 
 init_logger()
@@ -29,7 +29,7 @@ logger.info("========== 程序启动 ==========")
 def resource_path(relative_path):
     if hasattr(sys, '_MEIPASS'):
         return os.path.join(sys._MEIPASS, relative_path)
-    return os.path.join(os.path.abspath("."), relative_path)
+    return os.path.join(os.path.abspath("app_v2"), relative_path)
 
 
 def check_single_instance(lock_file_path: str = None) -> bool:
@@ -163,7 +163,7 @@ class GlobalMesHeartbeat(QObject):
         if self.upload_thread and self.upload_thread.isRunning():
             return
 
-        config_file = r"D:\Taniland_qingxi\equip_2.json"
+        config_file = r"/equip_2.json"
         if not os.path.exists(config_file):
             logger.error(f"【全局 MES 心跳】找不到配置文件: {config_file}")
             return

@@ -16,6 +16,7 @@ TRANSLATIONS = {
     "page.process1":                    {"zh": "流程1",      "en": "Process 1"},
     "page.password":                    {"zh": "密码设置",   "en": "Password"},
     "page.alarm":                       {"zh": "警报信息",   "en": "Alarm"},
+    "page.operation_log":               {"zh": "操作日志", "en": "Operation Log"},
     "page.heater":                      {"zh": "加热器设置", "en": "Heater"},
     "page.user_manage":                 {"zh": "用户管理",   "en": "Users"},
     "page.perm_manage":                 {"zh": "权限管理",   "en": "Permissions"},

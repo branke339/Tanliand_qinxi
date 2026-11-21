@@ -6,6 +6,9 @@ import re
 import json
 import requests
 import pymysql
+from sqlalchemy import text
+import datetime
+from common.safe import logger
 
 from PyQt6.QtWidgets import QFileDialog, QMessageBox
 import datetime
@@ -69,7 +72,7 @@ class RolePermissionModel(Base):
 
 
 class MesConfigModel(Base):
-    """映射数据库表 mes_config (★ 你刚才误删的，我补回来了)"""
+    """映射数据库表 mes_config"""
     __tablename__ = 'mes_config'
 
     ID = Column(Integer, primary_key=True, autoincrement=True)
@@ -82,12 +85,12 @@ class MesConfigModel(Base):
 
 
 class OperationLogModel(Base):
-    __tablename__ = 'operation_log'  # 替换为你真实的表名
+    __tablename__ = 'operation_log'
 
     ID = Column(BigInteger, primary_key=True, autoincrement=True)
-    operate_time = Column(DateTime, default=datetime.datetime.now)
+    operate_time = Column(DateTime, default=datetime.datetime.now,index=True)
     operate_content = Column(Text)
-    old_value = Column(Text)   # ★ 新增：修改前
+    old_value = Column(Text)
     new_value = Column(Text)
     operator = Column(String(255))
     computer = Column(String(255))
@@ -130,6 +133,8 @@ engine = create_engine(
     pool_pre_ping=True,  # ★ 自动探测死连接，防止假死
     pool_recycle=3600
 )
+
+Base.metadata.create_all(engine)
 SessionLocal = sessionmaker(bind=engine)
 
 
@@ -181,9 +186,44 @@ def export_xls(Atablewidget, Afilename):
 
 class Alarm_event_detail(object):
 
+    # @sync_sql_logger(explain_plan=True, critical_time=1.0)
+    # def query_alarm_name(self, Akeyword, Astart_time, Aend_time):
+    #     """使用 SQLAlchemy ORM 查询告警事件"""
+    #     try:
+    #         start_dt = datetime.datetime.strptime(Astart_time, '%Y-%m-%d %H:%M:%S')
+    #         end_dt = datetime.datetime.strptime(Aend_time, '%Y-%m-%d %H:%M:%S')
+    #     except ValueError:
+    #         logger.error("时间格式不正确，请使用 YYYY-MM-DD HH:MM:SS 格式")
+    #         return []
+    #
+    #     with SessionLocal() as session:
+    #         try:
+    #             query = session.query(AlarmEventDetailModel)
+    #             if Akeyword:
+    #                 query = query.filter(AlarmEventDetailModel.alarm_name.like(f"%{Akeyword}%"))
+    #
+    #             query = query.filter(
+    #                 AlarmEventDetailModel.alarm_start_time >= start_dt,
+    #                 AlarmEventDetailModel.alarm_start_time <= end_dt
+    #             )
+    #             query = query.order_by(AlarmEventDetailModel.ID.desc())
+    #             compiled_sql = query.statement.compile(
+    #                 dialect=session.bind.dialect,
+    #                 compile_kwargs={"literal_binds": True}
+    #             )
+    #             results = query.all()
+    #             return [to_dict(row) for row in results]
+    #
+    #         except Exception as err:
+    #             logger.warning(f"【告警查询】数据库异常: {str(err).split(chr(10))[0]}")
+    #             session.rollback()
+    #             return []  # ★ 安全返回空列表，UI 不会崩
+
+    from sqlalchemy import text
+    import datetime
+    from common.safe import logger
     @sync_sql_logger(explain_plan=True, critical_time=1.0)
     def query_alarm_name(self, Akeyword, Astart_time, Aend_time):
-        """使用 SQLAlchemy ORM 查询告警事件"""
         try:
             start_dt = datetime.datetime.strptime(Astart_time, '%Y-%m-%d %H:%M:%S')
             end_dt = datetime.datetime.strptime(Aend_time, '%Y-%m-%d %H:%M:%S')
@@ -193,26 +233,42 @@ class Alarm_event_detail(object):
 
         with SessionLocal() as session:
             try:
-                query = session.query(AlarmEventDetailModel)
+                sql = """
+                    SELECT 
+                        ID, alarm_uuid, equipment_id, equipment_name, 
+                        alarm_type, alarm_name, alarm_start_time, alarm_end_time, 
+                        alarm_duration_time, alarm_class_code, alarm_grade_code, 
+                        alarm_group_code, alarm_status 
+                    FROM alarm_event_detail 
+                    WHERE alarm_start_time >= :start_dt 
+                      AND alarm_start_time <= :end_dt
+                """
+                # 2. 参数字典
+                params = {
+                    "start_dt": start_dt,
+                    "end_dt": end_dt
+                }
+                # 3. 动态拼接关键字条件
                 if Akeyword:
-                    query = query.filter(AlarmEventDetailModel.alarm_name.like(f"%{Akeyword}%"))
+                    sql += " AND alarm_name LIKE :keyword"
+                    params["keyword"] = f"%{Akeyword}%"
 
-                query = query.filter(
-                    AlarmEventDetailModel.alarm_start_time >= start_dt,
-                    AlarmEventDetailModel.alarm_start_time <= end_dt
-                )
-                query = query.order_by(AlarmEventDetailModel.ID.desc())
-                compiled_sql = query.statement.compile(
-                    dialect=session.bind.dialect,
-                    compile_kwargs={"literal_binds": True}
-                )
-                results = query.all()
-                return [to_dict(row) for row in results]
+                # 4. 排序
+                sql += " ORDER BY ID DESC"
+
+                # 5. 执行 SQL
+                result = session.execute(text(sql), params)
+
+                # 6. 获取数据并转换为字典列表
+                # result.fetchall() 返回 Row 对象列表
+                # row._mapping 将其转为字典视图，外层 dict() 彻底转为字典
+                return [dict(row._mapping) for row in result.fetchall()]
 
             except Exception as err:
                 logger.warning(f"【告警查询】数据库异常: {str(err).split(chr(10))[0]}")
                 session.rollback()
-                return []  # ★ 安全返回空列表，UI 不会崩
+                return []
+
 
     def get_recent_alarms(self, hours=24, limit=20):
         """获取最近 N 小时内，且未处理的报警（用于生产看板）"""
@@ -436,7 +492,7 @@ class MesService:
             return False, "Error", "-1", f"Exception: {str(e)}"
 
 class OperationLog:
-    # ★ 增加 old_value 和 new_value 参数，默认值为空
+
     def add_log(self, content: str, old_value: str = "", new_value: str = ""):
         with SessionLocal() as session:
             try:
@@ -461,6 +517,37 @@ class OperationLog:
                 from common.safe import logger
                 logger.error(f"操作日志写入数据库失败: {e}")
                 return False
+
+    @sync_sql_logger(explain_plan=True, critical_time=1.0)
+    def query_log(self,Astart_time,Aend_time):
+        try:
+            start_dt = datetime.datetime.strptime(Astart_time, '%Y-%m-%d %H:%M:%S')
+            end_dt = datetime.datetime.strptime(Aend_time, '%Y-%m-%d %H:%M:%S')
+        except ValueError:
+            logger.error("时间格式不正确，请使用 YYYY-MM-DD HH:MM:SS 格式")
+            return []
+        with SessionLocal() as session:
+            try:
+                sql = """
+                        SELECT ID, operate_time, operate_content, old_value, new_value, operator, computer
+                        FROM operation_log WHERE operate_time BETWEEN :start_dt AND :end_dt
+                    """
+                params = {
+                    "start_dt": start_dt,
+                    "end_dt": end_dt
+                }
+                sql += " ORDER BY ID DESC"
+                result = session.execute(text(sql), params)
+
+                # 6. 获取数据并转换为字典列表
+                # result.fetchall() 返回 Row 对象列表
+                # row._mapping 将其转为字典视图，外层 dict() 彻底转为字典
+                return [dict(row._mapping) for row in result.fetchall()]
+
+            except Exception as err:
+                logger.warning(f"【操作日志查询】数据库异常: {str(err).split(chr(10))[0]}")
+                session.rollback()
+                return []
 
 
 class MenuRepo:

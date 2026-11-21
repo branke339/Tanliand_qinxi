@@ -3,7 +3,7 @@ import logging
 from PyQt6.QtCore import QObject, pyqtSignal
 from opcua import Client, ua
 
-from config.plc_tags import PLC_TAGS
+from plc_tags import PLC_TAGS
 
 logger = logging.getLogger("app")
 

@@ -1,23 +1,30 @@
 """所有页面类集中在这里"""
-import sys
 
 from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QFrame,
+    QVBoxLayout, QHBoxLayout, QGridLayout, QFrame,
     QLineEdit, QPushButton, QTableWidget, QTreeWidget, QTreeWidgetItem,
     QListWidget, QComboBox, QMessageBox, QDialog, QHeaderView,
     QTableWidgetItem, QSizePolicy, QListWidgetItem, QAbstractItemView
 )
-from PyQt6.QtGui import QPixmap, QColor, QBrush, QFont
-from PyQt6.QtCore import Qt, QDateTime, QTime, QTimer, QThread, pyqtSignal, QRunnable, QThreadPool, QObject
+from PyQt6.QtWidgets import QWidget, QLabel
+from PyQt6.QtCore import (
+    QAbstractAnimation,
+)
+from PyQt6.QtGui import (
+    QPixmap, QColor, QBrush, QFont,
+)
+
 from PyQt6 import QtWidgets
 from argon2 import PasswordHasher
 
 from ui.pages.base_page import BasePage
 from ui.pages.placeholder_page import PlaceholderPage
-from i18n.translator import I18n
+from translator import I18n
 from database.connect_db import REDIS_TABLENAME1
 from common.safe import safe_slot, logger, set_input_validator, require_permission, debug_thread, record_operation
-from common.state import state, bind_checkable, bind_lineedit
+from common.state import state, bind_lineedit
+from PyQt6.QtCore import (Qt, QDateTime, QTime, QTimer, QThread,
+                          pyqtSignal, QEasingCurve, QRunnable, QThreadPool, QObject, QPropertyAnimation, QPoint)
 
 # UI 导入
 from ui.pages.crane_status_ui import Ui_Form as CraneStatusUi
@@ -26,14 +33,14 @@ from ui.pages.alarm_ui import Ui_Form as AlarmUi
 from ui.pages.water_ui import Ui_Form as WaterUi
 from ui.pages.heater_ui import Ui_Form as HeaterUi
 from ui.pages.drip_time_ui import Ui_Form as DripTimeUi
-from ui.pages.process1_ui import Ui_Form as Process1Ui
 from common.opc_service import OpcService
 from ui.pages.depth_ui import Ui_Form as DepthUi
 from ui.pages.temp_ui import Ui_Form as TempUi
+from ui.pages.opeartion_log_ui import Ui_Form as OpeartionLogUi
 
 # 引入 PLC 字典
-from config.plc_tags import PLC_TAGS
-from config.menu import MENU_TREE, SUPER_ROLES
+from plc_tags import PLC_TAGS
+from config.menu import SUPER_ROLES
 
 try:
     from businessclass_lx import Alarm_event_detail, export_xls, User, RolePermission, MesConfig, OperationLog
@@ -64,45 +71,209 @@ class ClickableLabel(QLabel):
 
 
 class CarPositionWidget(QWidget):
+    MOVE_DURATION = 2500   # 平移时长
+    LIFT_DURATION = 2500    # 升降时长
+
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedHeight(90)
-        self.current_slot = 1
+        self.setFixedHeight(140)
+        self.current_slot = int(state.conn.hget(REDIS_TABLENAME1, "PLC1.DD1.D13710"))
         self.num_slots = 7
+
+        self._last_action = -1
+        self.current_y_state = -1   # -1未知, 1上面, 0下面
+        self.base_y = 20
+        self.current_status = 0     # 0手动, 1半自动, 2自动
+
         self.car_label = QLabel(self)
-        self.car_pixmap = QPixmap(r"D:\Taniland_qingxi\icon\diaocheA.png")
-        if not self.car_pixmap.isNull():
-            self.car_label.setPixmap(self.car_pixmap.scaledToHeight(45, Qt.TransformationMode.SmoothTransformation))
-            self.car_label.setFixedSize(self.car_pixmap.width() * 45 // self.car_pixmap.height(), 45)
-        else:
-            self.car_label.setText("天车")
-            self.car_label.setStyleSheet("background: orange; border: 1px solid black; padding: 2px;")
-            self.car_label.setFixedSize(40, 30)
+        self.car_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.car_label.setFixedSize(80, 80)
+        self._update_car_icon(0)
 
+        self.anim_car = QPropertyAnimation(self.car_label, b"pos")
+        self.anim_car.setEasingCurve(QEasingCurve.Type.OutQuad)
+
+        # 初始归位（避免第一帧出现在 (0,0)）
+        self.car_label.move(self._slot_target_x(self.current_slot), self.base_y)
+
+    # ---------- 坐标计算（唯一真源） ----------
+    def get_slot_center_x(self, slot_index):
+        slot_width = self.width() / self.num_slots
+        return int((slot_index - 1) * slot_width + slot_width / 2)
+
+    def _slot_target_x(self, slot_index):
+        return self.get_slot_center_x(slot_index) - self.car_label.width() // 2
+
+    def _target_y(self):
+        if self.current_y_state == 1:
+            return self.base_y - 23
+        if self.current_y_state == 0:
+            return self.base_y + 35
+        return self.base_y
+
+    # ---------- 统一动画入口 ----------
+    def _apply_animation(self, duration):
+        target = QPoint(self._slot_target_x(self.current_slot), self._target_y())
+        if self.car_label.pos() == target and self.anim_car.state() != QAbstractAnimation.State.Running:
+            return
+        self.anim_car.stop()
+        self.anim_car.setDuration(duration)
+        self.anim_car.setStartValue(self.car_label.pos())
+        self.anim_car.setEndValue(target)
+        self.anim_car.start()
+
+    # ---------- 对外接口 ----------
     def set_car_position(self, slot_index):
-        if 1 <= slot_index <= self.num_slots:
-            self.current_slot = slot_index
-            self._update_position()
+        if not (1 <= slot_index <= self.num_slots):
+            return
+        # 只有“状态一致 + 实际位置已到位”才跳过；否则强制纠正（关键修复）
+        if (self.current_slot == slot_index
+                and self.car_label.x() == self._slot_target_x(slot_index)
+                and self.anim_car.state() != QAbstractAnimation.State.Running):
+            return
+        self.current_slot = slot_index
+        self._apply_animation(self.MOVE_DURATION)
 
+    def set_car_action(self, action_code):
+        if self._last_action == action_code:
+            return
+        self._last_action = action_code
+
+        if action_code == 1:
+            self.current_y_state = 1
+        elif action_code == 2:
+            self.current_y_state = 0
+        # 3/4 平移时保留原 y_state
+
+        self._update_car_icon(action_code)
+
+        duration = self.LIFT_DURATION if action_code in (1, 2) else self.MOVE_DURATION
+        self._apply_animation(duration)
+
+    def set_car_status(self, status_code):
+        if self.current_status != status_code:
+            self.current_status = status_code
+            self._update_car_icon(self._last_action if self._last_action != -1 else 0)
+
+    # ---------- 尺寸变化 ----------
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self._update_position()
+        if self.car_label.width() == 0:
+            return
+        target = QPoint(self._slot_target_x(self.current_slot), self._target_y())
+        if self.anim_car.state() == QAbstractAnimation.State.Running:
+            # 动画在跑：只更新终点，别硬 move（否则下一帧就被动画覆盖）
+            self.anim_car.setEndValue(target)
+            return
+        self.car_label.move(target)
 
-    def _update_position(self):
-        slot_width = self.width() / self.num_slots
-        center_x = (self.current_slot - 1) * slot_width + (slot_width / 2)
-        car_x = int(center_x - self.car_label.width() / 2)
-        self.car_label.move(car_x, 15)
-
+    # ---------- 绘制 ----------
     def paintEvent(self, event):
-        from PyQt6.QtGui import QPainter, QPen
+        """画底部的 7 个槽位虚框"""
+        from PyQt6.QtGui import QPainter, QPen, QBrush, QColor
         painter = QPainter(self)
-        painter.setPen(QPen(Qt.GlobalColor.gray, 1, Qt.PenStyle.DashLine))
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
         slot_width = self.width() / self.num_slots
+
         for i in range(self.num_slots):
-            x = int(i * slot_width)
-            painter.drawRect(x, 10, int(slot_width), 60)
+            # ★ 使用四舍五入，消除累积误差
+            rect_x = round(i * slot_width) + 2
+            rect_w = round((i + 1) * slot_width) - rect_x - 4
+            rect_y = 5
+            rect_h = 130
+
+            painter.setPen(QPen(QColor("#e2e8f0"), 2, Qt.PenStyle.DashLine))
+            painter.setBrush(QBrush(QColor("#f8fafc")))
+            painter.drawRoundedRect(rect_x, rect_y, rect_w, rect_h, 8, 8)
         painter.end()
+
+    def _update_car_icon(self, action_code):
+        """核心：颜色由运行状态决定，动作由箭头表示"""
+        from PyQt6.QtGui import QPainter, QColor, QBrush, QPen, QFont, QLinearGradient, QPolygonF
+        from PyQt6.QtCore import QPointF, QRectF
+        oy = -6
+        pixmap = QPixmap(80, 80)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        # painter.scale(0.75, 0.75)
+
+        # 1. 决定颜色（只看运行状态）
+        if self.current_status == 2:  # 自动
+            theme_color = QColor("#22c55e")
+        elif self.current_status == 1:  # 半自动
+            theme_color = QColor("#3b82f6")
+        else:  # 手动
+            theme_color = QColor("#eab308")
+
+        # 2. 绘制高级半透明底框 (尺寸适配 80x80)
+        bg_rect = QRectF(5, 5, 70, 70)
+        grad = QLinearGradient(bg_rect.topLeft(), bg_rect.bottomLeft())
+        grad.setColorAt(0, QColor(255, 255, 255, 230))
+        grad.setColorAt(1, QColor(241, 245, 249, 200))
+        painter.setBrush(QBrush(grad))
+        painter.setPen(QPen(QColor("#e2e8f0"), 2.0))
+        painter.drawRoundedRect(bg_rect, 10, 10)
+
+        # 3. 绘制桥式起重机 (按 80x80 画布重新排版)
+        pen = QPen(theme_color)
+        pen.setWidth(4)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+
+        # 横梁 (起点18，终点62，中心=40)
+        painter.drawLine(18, 25 + oy, 62, 25 + oy)
+
+        # 左支柱 (x=24)
+        painter.drawLine(24, 25 + oy, 24, 55 + oy)
+
+        # 右支柱 (x=56，和左边对称)
+        painter.drawLine(56, 25 + oy, 56, 55 + oy)
+
+        # 画小车（确保是实心的）
+        painter.setBrush(QBrush(theme_color))  # 1. 设置内部填充为实心主题色
+        painter.setPen(Qt.PenStyle.NoPen)  # 2. 取消边框线条
+        painter.drawRect(30, 23 + oy, 20, 10)
+
+        # 缆绳 (x=40，绝对中心)
+        pen.setWidth(3)
+        painter.setPen(pen)
+        painter.drawLine(40, 33 + oy, 40, 45 + oy)
+
+        # 吊物方块 (x=35，宽10，中心=40)
+        painter.setBrush(QBrush(theme_color))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawRect(35, 45 + oy, 10, 10)
+
+        # ================= 替换到这里结束 =================
+
+        # 下面是 A 字，保持原来的
+        painter.setPen(QPen(theme_color))
+        font = QFont("Microsoft YaHei UI", 10, QFont.Weight.Bold)
+        painter.setFont(font)
+        painter.drawText(0, 57 + oy, 80, 20, Qt.AlignmentFlag.AlignCenter, "A")
+
+        # 4. 动作指示箭头
+        painter.setBrush(QBrush(theme_color))
+        painter.setPen(Qt.PenStyle.NoPen)
+        if action_code == 1:  # 上
+            painter.drawPolygon(QPolygonF([QPointF(35, 8), QPointF(45, 8), QPointF(40, 2)]))
+        elif action_code == 2:  # 下
+            painter.drawPolygon(QPolygonF([QPointF(35, 70), QPointF(45, 70), QPointF(40, 75)]))
+        elif action_code == 3:  # 右
+            painter.drawPolygon(QPolygonF([QPointF(66, 30), QPointF(66, 40), QPointF(72, 35)]))
+        elif action_code == 4:  # 左
+            painter.drawPolygon(QPolygonF([QPointF(14, 30), QPointF(14, 40), QPointF(8, 35)]))
+
+        # 5. 标注 A 车
+        # painter.setPen(QPen(theme_color))
+        # font = QFont("Microsoft YaHei UI", 10, QFont.Weight.Bold)
+        # painter.setFont(font)
+        # painter.drawText(0, 55+oy, 80, 20+oy, Qt.AlignmentFlag.AlignCenter, "A")
+
+        painter.end()
+        self.car_label.setPixmap(pixmap)
 
 
 class AlarmWorkerSignals(QObject):
@@ -948,9 +1119,9 @@ class AlarmPage(BasePage):
     COLUMNS = [
         ("alarm.hdr_no", "No", "fixed", 70),
         ("alarm.hdr_msg", "报警信息", "stretch", 0),
-        ("alarm.hdr_start", "开始时间", "stretch", 0),    # ★ 开始时间
-        ("alarm.hdr_end", "结束时间", "stretch", 0),      # ★ 结束时间
-        ("alarm.hdr_status", "处理状态", "stretch", 0)    # ★ 处理状态
+        ("alarm.hdr_start", "开始时间", "fixed", 250),    # ★ 开始时间
+        ("alarm.hdr_end", "结束时间", "fixed", 250),      # ★ 结束时间
+        ("alarm.hdr_status", "处理状态", "fixed", 200)  # ★ 处理状态
     ]
 
     def setup_ui(self):
@@ -1087,9 +1258,18 @@ class AlarmPage(BasePage):
         row = t.rowCount()
         t.insertRow(row)
         for col, val in enumerate(values):
-            item = QTableWidgetItem(str(val))
-            item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            txt = str(val) if val is not None else ""
+            item = QTableWidgetItem(txt)
+            # 编号、时间居中；文本列靠左垂直居中
+            if col in (0,1,2,3):
+                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            else:
+                item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            # 操作内容悬浮提示完整内容
+            if col == 1:
+                item.setToolTip(txt)
             t.setItem(row, col, item)
+
 
     def clear_alarms(self): self.ui.table_alarms.setRowCount(0)
     def set_alarms(self, rows):
@@ -1109,6 +1289,172 @@ class AlarmPage(BasePage):
         if getattr(self, '_raw_alarm_rows', None):
             self._render_table_data()
 
+
+# ============================================================
+# 页面 5：操作日志
+# ============================================================
+class OperationLogPages(BasePage):
+    title_key = "page.operation_log"
+    COLUMNS = [
+        ("operation_log.hdr_no", "No", "fixed", 70),
+        ("operation_log.hdr_msg", "操作内容", "stretch", 0),
+        ("operation_log.hdr_end", "操作者", "fixed", 200),
+        ("operation_log.hdr_time", "操作时间", "fixed", 250),
+    ]
+
+    #fixed:固定长度；stretch：自动占满；
+
+    def setup_ui(self):
+        self.ui = OpeartionLogUi()
+        self.ui.setupUi(self)
+        self._build_layout()
+        self._setup_columns()
+        self._bind_events()
+        if OperationLog:
+            self.model = OperationLog()
+        else:
+            self.model = None
+        self._raw_opeartion_log_rows = []
+        I18n.on_changed(self._refresh)
+        self._refresh()
+        now = QDateTime.currentDateTime()
+        self.ui.date_start.setDateTime(QDateTime(now.date(), QTime(0, 0)))
+        self.ui.date_end.setDateTime(now)
+
+    def _build_layout(self):
+        u = self.ui
+        for w in (u.date_start, u.date_end, u.btn_query, u.btn_export, u.table_opeartion_log):
+            w.setParent(None)
+        old = self.layout()
+        if old is not None:
+            QWidget().setLayout(old)
+            old.deleteLater()
+        main = QVBoxLayout(self)
+        main.setContentsMargins(20, 20, 20, 20)
+        main.setSpacing(16)
+
+        def make_panel(layout):
+            frame = QFrame()
+            frame.setObjectName("panel_frame")
+            layout.setContentsMargins(15, 15, 15, 15)
+            frame.setLayout(layout)
+            frame.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+            return frame
+
+        top = QHBoxLayout()
+        top.setSpacing(10)
+        self.label_from = QLabel("从")
+        top.addWidget(self.label_from)
+        top.addWidget(u.date_start)
+        self.label_to = QLabel("到")
+        top.addWidget(self.label_to)
+        top.addWidget(u.date_end)
+        top.addWidget(u.btn_query)
+        top.addWidget(u.btn_export)
+        top.addStretch(1)
+        main.addWidget(make_panel(top))
+        main.addWidget(u.table_opeartion_log, 1)
+        for w in (u.date_start, u.date_end, u.btn_query, u.btn_export, u.table_opeartion_log):
+            w.show()
+
+    def _setup_columns(self):
+        t = self.ui.table_opeartion_log
+        t.setColumnCount(len(self.COLUMNS))
+        t.verticalHeader().setVisible(False)
+        t.verticalHeader().setDefaultSectionSize(32)
+        t.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
+        t.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
+        t.setAlternatingRowColors(True)
+        header = t.horizontalHeader()
+        header.setStretchLastSection(False)
+        for col, (_, _, mode, width) in enumerate(self.COLUMNS):
+            if mode == "fixed":
+                header.setSectionResizeMode(col, QHeaderView.ResizeMode.Fixed)
+                t.setColumnWidth(col, width)
+            else:
+                # Interactive：允许用户拖动调整宽度
+                header.setSectionResizeMode(col, QHeaderView.ResizeMode.Stretch)
+
+
+    def _bind_events(self):
+        self.ui.btn_query.clicked.connect(self.on_query)
+        self.ui.btn_export.clicked.connect(self.on_export)
+
+    @safe_slot
+    def on_enter(self):
+        self.apply_button_permissions({
+            self.ui.btn_export: "alarm.export",
+        })
+        self.on_query()
+
+    def on_query(self, *args):
+        if not self.model:
+            return
+        start_str = self.ui.date_start.dateTime().toString("yyyy-MM-dd HH:mm:ss")
+        end_str = self.ui.date_end.dateTime().toString("yyyy-MM-dd HH:mm:ss")
+        rows = self.model.query_log(start_str, end_str)
+        if not rows:
+            self.clear_alarms()
+            self._raw_opeartion_log_rows = []
+            return
+        self._raw_opeartion_log_rows = rows
+        self._render_table_data()
+
+    def _render_table_data(self):
+        data = []
+        for r in self._raw_opeartion_log_rows:
+            operate_content = r.get("operate_content")
+            operator = r.get("operator") or ""
+            operation_time = r.get("operate_time") or ""
+
+            data.append((
+                r["ID"],
+                operate_content,
+                operator,
+                operation_time
+            ))
+        self.set_alarms(data)
+
+    @safe_slot
+    @record_operation("导出操作日志记录")
+    def on_export(self, *args):
+        if export_xls and self.ui.table_opeartion_log.rowCount() > 0:
+            export_xls(self.ui.table_opeartion_log, "操作日志记录")
+            return True
+        return False
+
+    def add_alarm(self, *values):
+        t = self.ui.table_opeartion_log
+        row = t.rowCount()
+        t.insertRow(row)
+        for col, val in enumerate(values):
+            txt = str(val) if val is not None else ""
+            item = QTableWidgetItem(txt)
+            # 编号、时间居中；文本列靠左垂直居中
+            if col in (0,1,2,3):
+                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            else:
+                item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            # 操作内容悬浮提示完整内容
+            if col == 1:
+                item.setToolTip(txt)
+            t.setItem(row, col, item)
+
+    def clear_alarms(self): self.ui.table_opeartion_log.setRowCount(0)
+    def set_alarms(self, rows):
+        self.clear_alarms()
+        for r in rows:
+            self.add_alarm(*r)
+
+    @safe_slot
+    def _refresh(self, lang=None):
+        u = self.ui
+        u.btn_export.setText(I18n.t("btn.export", "导出"))
+        self.label_from.setText(I18n.t("alarm.from", "从"))
+        self.label_to.setText(I18n.t("alarm.to", "到"))
+        u.table_opeartion_log.setHorizontalHeaderLabels([I18n.t(key, default) for key, default, _, _ in self.COLUMNS])
+        if getattr(self, '_raw_opeartion_log_rows', None):
+            self._render_table_data()
 
 # ============================================================
 # 页面 5：加热器
@@ -1540,55 +1886,71 @@ class MonitorPage(BasePage):
         car_h_layout.addWidget(self.car_widget, 7)
         main.addWidget(car_frame)
 
-        grid = QGridLayout()
-        grid.setSpacing(0)
+        grid_container = QWidget()
+        grid_container.setStyleSheet("background-color: #e2e8f0;")
+
+        grid = QGridLayout(grid_container)
+        grid.setSpacing(1)  # 间隙 1px，露出底部的灰色
+        grid.setContentsMargins(0, 0, 0, 0)
         self.header_labels = []
         headers = [
-            ("monitor.seq", "序号"),
-            ("monitor.dev_name", "工艺名称"),
-            ("monitor.batch_no", "批号"),
-            ("monitor.set_time", "设定时间"),
-            ("monitor.actual_time", "实际时间"),
-            ("monitor.flow", "流量"),
-            ("monitor.depth", "深度"),
-            ("monitor.temp", "温度"),
-            ("monitor.ph", "电导率|PH"),
-            ("monitor.drum_no", "滚筒号")
+            ("monitor.seq", "序号"), ("monitor.dev_name", "工艺名称"),
+            ("monitor.batch_no", "批号"), ("monitor.set_time", "设定时间"),
+            ("monitor.actual_time", "实际时间"), ("monitor.flow", "流量"),
+            ("monitor.depth", "深度"), ("monitor.temp", "温度"),
+            ("monitor.ph", "电导率|PH"), ("monitor.drum_no", "滚筒号")
         ]
         for row, (key, default_text) in enumerate(headers):
             lbl = QLabel(default_text)
             lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            # ★ 去掉原来的 border: 1px solid #cbd5e1; 保留背景色
             if row == 0:
-                lbl.setStyleSheet(
-                    "border: 1px solid #cbd5e1; background-color: #1e7b3d; color: white; font-weight: bold; font-size: 14px;")
+                lbl.setStyleSheet("background-color: #1e7b3d; color: white; font-weight: bold; font-size: 14px;")
             elif row == 1:
-                lbl.setStyleSheet(
-                    "border: 1px solid #cbd5e1; background-color: #e0f2fe; color: #1e3a8a; font-weight: bold; font-size: 14px;")
+                lbl.setStyleSheet("background-color: #e0f2fe; color: #1e3a8a; font-weight: bold; font-size: 14px;")
             else:
-                lbl.setStyleSheet("border: 1px solid #cbd5e1; background: #f8fafc; font-weight: bold; font-size: 14px;")
+                lbl.setStyleSheet("background: #f8fafc; font-weight: bold; font-size: 14px;")
             lbl.setProperty("i18n_key", key)
             grid.addWidget(lbl, row, 0)
             self.header_labels.append(lbl)
 
         self.slot_labels = {}
         self.status_labels = {}
+        self.slot_num_labels = {}  # ★ 保存序号
+
         for col in range(1, 8):
+            # ================= 1. 序号部分 =================
+            num_container = QFrame()
+            num_container.setStyleSheet("QFrame { background: #ffffff; }")
+            num_layout = QVBoxLayout(num_container)
+            num_layout.setContentsMargins(0, 0, 0, 0)
+
             lbl_num = QLabel(str(col))
             lbl_num.setAlignment(Qt.AlignmentFlag.AlignCenter)
             lbl_num.setStyleSheet(
-                "border: 1px solid #cbd5e1; background-color: #1e7b3d; color: white; font-weight: bold;")
+                "background-color: #1e7b3d; color: white; font-weight: bold; border-radius: 6px; margin: 2px;")
             lbl_num.setFixedHeight(30)
-            grid.addWidget(lbl_num, 0, col)
+            num_layout.addWidget(lbl_num)
+            grid.addWidget(num_container, 0, col)
+            self.slot_num_labels[col] = lbl_num
+
+            # ================= 2. 工艺名称部分 =================
+            name_container = QFrame()
+            name_container.setStyleSheet("QFrame { background: #ffffff; }")
+            name_layout = QVBoxLayout(name_container)
+            name_layout.setContentsMargins(0, 0, 0, 0)
 
             slot_name = self.SLOT_NAMES.get(col, f"{col}#槽")
             lbl_name = QLabel(slot_name)
             lbl_name.setAlignment(Qt.AlignmentFlag.AlignCenter)
             lbl_name.setStyleSheet(
-                "border: 1px solid #cbd5e1; background-color: #e0f2fe; color: #1e3a8a; font-size: 16px; font-weight: bold;")
+                "background-color: #e0f2fe; color: #1e3a8a; font-size: 16px; font-weight: bold; border-radius: 6px; margin: 2px;")
             lbl_name.setFixedHeight(110)
-            grid.addWidget(lbl_name, 1, col)
+            name_layout.addWidget(lbl_name)
+            grid.addWidget(name_container, 1, col)
             self.slot_labels[col] = lbl_name
 
+            # ================= 3. 数据部分 =================
             for row_idx in range(2, 10):
                 if row_idx == 5:
                     lbl_status = ClickableLabel("")
@@ -1610,9 +1972,18 @@ class MonitorPage(BasePage):
                     lbl_status = QLabel("")
 
                 lbl_status.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                lbl_status.setStyleSheet("border: 1px solid #cbd5e1; font-size: 14px; color: black;")
-                lbl_status.setFixedHeight(30)
-                grid.addWidget(lbl_status, row_idx, col)
+                lbl_status.setStyleSheet("background: transparent; font-size: 14px; color: black;")
+                lbl_status.setFixedHeight(38)
+                lbl_status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+
+                # ★ 外层边框容器
+                status_container = QFrame()
+                status_container.setStyleSheet("QFrame { background: #ffffff; }")
+                status_layout = QVBoxLayout(status_container)
+                status_layout.setContentsMargins(0, 0, 0, 0)
+                status_layout.addWidget(lbl_status)
+
+                grid.addWidget(status_container, row_idx, col)
                 self.status_labels[(row_idx, col)] = lbl_status
 
         for col in range(8):
@@ -1624,7 +1995,7 @@ class MonitorPage(BasePage):
             "QFrame#panel_frame { background: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px; }")
         grid_layout_wrapper = QVBoxLayout(grid_frame)
         grid_layout_wrapper.setContentsMargins(10, 10, 10, 10)
-        grid_layout_wrapper.addLayout(grid)
+        grid_layout_wrapper.addWidget(grid_container)
         main.addWidget(grid_frame)
 
         # ====== 底部四大块布局（横切模式） ======
@@ -1871,24 +2242,37 @@ class MonitorPage(BasePage):
                 if not tag_info: return ""
                 val = state.conn.hget(REDIS_TABLENAME1, tag_info["redis"])
                 if val is None or val in ("None", "NULL", "init", ""): return ""
-                return str(val)
+                val_str = str(val).strip()
+                if val_str in ("0.0", "0", "0.00"):
+                    return ""
+                return val_str
 
             def check_status(act_key, h_key, l_key):
                 act_val = get_float(act_key)
                 h_val = get_float(h_key)
                 l_val = get_float(l_key)
+
                 if act_val is None:
-                    return "", "black"
-                is_alarm = False
-                if h_val is not None and act_val > h_val:
-                    is_alarm = True
-                if l_val is not None and act_val < l_val:
-                    is_alarm = True
-                if is_alarm:
-                    color = "red"
+                    return "", "none"
+
+                # 如果上下限都没读到或都是0，返回灰色
+                if (h_val is None or h_val == 0.0) and (l_val is None or l_val == 0.0):
+                    return f"{act_val:.2f}", "gray"
+
+                is_high = False
+                is_low = False
+
+                if h_val is not None and h_val != 0.0 and act_val > h_val:
+                    is_high = True
+                if l_val is not None and l_val != 0.0 and act_val < l_val:
+                    is_low = True
+
+                if is_high:
+                    return f"{act_val:.2f}", "red"  # 高于上限：红色
+                elif is_low:
+                    return f"{act_val:.2f}", "orange"  # 低于下限：橙色
                 else:
-                    color = "green"
-                return f"{act_val:.2f}", color
+                    return f"{act_val:.2f}", "green"  # 正常：绿色
 
             data_dict = {
                 slot: {"flow": ("", "black"), "depth": ("", "black"), "temp": ("", "black"), "ph": ("", "black")} for
@@ -1904,9 +2288,9 @@ class MonitorPage(BasePage):
                 data_dict[7]["flow"] = check_status("flow_7_actual", "flow_7_upper", "flow_7_lower")
 
             if "depth_1_actual" in PLC_TAGS.get("monitor", {}):
-                data_dict[1]["depth"] = check_status("depth_1_actual", "depth_1_upper", "depth_1_lower")
+                data_dict[4]["depth"] = check_status("depth_1_actual", "depth_1_upper", "depth_1_lower")
             if "depth_6_actual" in PLC_TAGS.get("monitor", {}):
-                data_dict[6]["depth"] = check_status("depth_6_actual", "depth_6_upper", "depth_6_lower")
+                data_dict[7]["depth"] = check_status("depth_6_actual", "depth_6_upper", "depth_6_lower")
 
             if "temp_7_actual" in PLC_TAGS.get("monitor", {}):
                 data_dict[7]["temp"] = check_status("temp_7_actual", "temp_7_upper", "temp_7_lower")
@@ -1932,55 +2316,48 @@ class MonitorPage(BasePage):
             logger.error(f"更新槽位数据异常: {e}")
 
     def _update_car_status_table(self):
-        """更新 A 车状态表格（使用统一 PLC_TAGS 配置）"""
+        """更新左下角的 A 车状态表格"""
         if not state.conn:
             return
-
         try:
             crane_tags = PLC_TAGS.get("crane", {})
-
-            # 确保第一列 A 车不被清空
             if not self.bottom_table.item(0, 0):
                 self._set_table_item(0, 0, "A")
 
-            # 1. 当前位置 (col=2)
+            # 当前位置
             tag_cur = crane_tags.get("car_a_cur_pos")
             if tag_cur:
                 val = str(state.conn.hget(REDIS_TABLENAME1, tag_cur["redis"]) or "").strip()
                 if val not in ("None", "init", "NULL", ""):
                     self._set_table_item(0, 2, val)
 
-            # 2. 目标位置 (col=3)
+            # 目标位置
             tag_target = crane_tags.get("car_a_target_pos")
             if tag_target:
                 val = str(state.conn.hget(REDIS_TABLENAME1, tag_target["redis"]) or "").strip()
                 if val not in ("None", "init", "NULL", ""):
                     self._set_table_item(0, 3, val)
 
-            # 3. 动作指令 (col=1)
+            # 动作指令
             tag_action = crane_tags.get("car_a_action")
             if tag_action:
                 val = str(state.conn.hget(REDIS_TABLENAME1, tag_action["redis"]) or "").strip()
                 if val not in ("None", "init", "NULL", ""):
-                    # ★ 修改：先拿到 I18n 的 Key，再用 I18n.t() 翻译
                     action_key = self.ACTION_MAP.get(val, "car.action.stop")
                     svalue = I18n.t(action_key)
                     self._set_table_item(0, 1, svalue)
 
-            # 4. 运行状态 (col=4)
+            # 运行状态
             tag_status = crane_tags.get("car_a_status")
             if tag_status:
                 val = str(state.conn.hget(REDIS_TABLENAME1, tag_status["redis"]) or "").strip()
                 if val not in ("None", "init", "NULL", ""):
-                    # ★ 修改：同样先拿到 I18n 的 Key
                     status_key = self.STATUS_MAP.get(val, "car.status.manual")
                     svalue = I18n.t(status_key)
-
-                    # ★ 核心修复：判断颜色时，用 status_key 判断，就不会受中英文影响
                     if status_key == "car.status.manual":
-                        self._set_table_item(0, 4, svalue, bg_color=QColor(255, 255, 0), fg_color=QColor(255, 85, 255))
-                    else:
                         self._set_table_item(0, 4, svalue, bg_color=QColor(0, 255, 0), fg_color=QColor(0, 0, 0))
+                    else:
+                        self._set_table_item(0, 4, svalue, bg_color=QColor(255, 255, 0), fg_color=QColor(255, 85, 255))
         except Exception as e:
             logger.error(f"更新A车状态表格异常: {e}")
 
@@ -1992,52 +2369,176 @@ class MonitorPage(BasePage):
             item.setBackground(bg_color)
         if fg_color is not None:
             item.setForeground(QBrush(fg_color))
-
         self.bottom_table.setItem(row, col, item)
+
+    @safe_slot
+    def _update_car_pos_from_redis(self):
+        try:
+            if not state.conn:
+                return
+
+            crane_tags = PLC_TAGS.get("crane", {})
+
+            # 1. 读取天车位置
+            tag_pos = crane_tags.get("car_a_cur_pos")
+            if tag_pos:
+                val_pos = state.conn.hget(REDIS_TABLENAME1, tag_pos["redis"])
+                if val_pos and val_pos not in ("init", "None", "NULL", ""):
+                    try:
+                        slot_index = int(float(val_pos))
+                        self.car_widget.set_car_position(slot_index)
+                    except (ValueError, TypeError):
+                        pass
+
+            # 2. 读取动作指令
+            tag_action = crane_tags.get("car_a_action")
+            if tag_action:
+                val_act = state.conn.hget(REDIS_TABLENAME1, tag_action["redis"])
+                if val_act and val_act not in ("init", "None", "NULL", ""):
+                    try:
+                        action_code = int(float(val_act))
+
+                        # 记录物理状态到 Redis
+                        y_state_key = "crane_a_y_state"
+                        if action_code == 1:
+                            state.conn.hset(REDIS_TABLENAME1, y_state_key, "1")
+                        elif action_code == 2:
+                            state.conn.hset(REDIS_TABLENAME1, y_state_key, "0")
+
+                        self.car_widget.set_car_action(action_code)
+                    except (ValueError, TypeError):
+                        pass
+
+            # 3. 读取运行状态并联动天车颜色
+            tag_status = crane_tags.get("car_a_status")
+            if tag_status:
+                val_status = state.conn.hget(REDIS_TABLENAME1, tag_status["redis"])
+                if val_status and val_status not in ("init", "None", "NULL", ""):
+                    try:
+                        status_code = int(float(val_status))
+                        self.car_widget.set_car_status(status_code)
+                    except (ValueError, TypeError):
+                        pass
+
+        except Exception as e:
+            logger.error(f"天车动画状态读取异常: {e}")
 
     def update_data(self, data_dict):
         for slot, data in data_dict.items():
             slot = int(slot)
             if slot in self.slot_labels:
+
+                batch_no_val = str(data.get("batch_no", "")).strip()
+                lbl_num = self.slot_num_labels.get(slot)
+                lbl_name = self.slot_labels.get(slot)
+
+                # 1. 顶部高亮变色
+                try:
+                    if batch_no_val:
+                        if lbl_num:
+                            lbl_num.setStyleSheet(
+                                "background-color: #FFFF00; color: black; font-weight: bold; border-radius: 6px; margin: 2px;")
+                        if lbl_name:
+                            lbl_name.setStyleSheet(
+                                "background-color: #00FF00; color: black; font-size: 16px; font-weight: bold; border-radius: 6px; margin: 2px;")
+                    else:
+                        if lbl_num:
+                            lbl_num.setStyleSheet(
+                                "background-color: #1e7b3d; color: white; font-weight: bold; border-radius: 6px; margin: 2px;")
+                        if lbl_name:
+                            lbl_name.setStyleSheet(
+                                "background-color: #e0f2fe; color: #1e3a8a; font-size: 16px; font-weight: bold; border-radius: 6px; margin: 2px;")
+                except RuntimeError:
+                    pass
+
+                # ★ 2. 极简：判断设定时间是否小于实际时间
+                set_time_str = str(data.get("set_time", "")).strip()
+                actual_time_str = str(data.get("actual_time", "")).strip()
+                is_timeout = False
+
+                if set_time_str and actual_time_str:
+                    try:
+                        # ★ 使用 float 兼容带小数点的字符串（比如 11.0）
+                        if float(actual_time_str) > float(set_time_str):
+                            is_timeout = True
+                    except ValueError:
+                        pass
+                # 2. 底部格子数据更新
                 def update_label(row_idx, val, color="black"):
-                    lbl = self.status_labels[(row_idx, slot)]
-                    lbl.setText(val)
-                    lbl.setStyleSheet(f"border: 1px solid #cbd5e1; font-size: 14px; color: {color};")
+                    try:
+                        lbl = self.status_labels.get((row_idx, slot))
+                        if not lbl:
+                            return
 
+                        lbl.setText(val)
+
+                        # 没数据直接透明
+                        if not str(val).strip():
+                            lbl.setStyleSheet("background: transparent; color: black; font-size: 14px;")
+                            return
+                        bg_color = ""
+                        fg_color = "#ffffff"
+                        font_weight = "bold"
+
+                        # ★ 核心逻辑：用 elif 互斥判断
+                        if row_idx == 4 and is_timeout:
+                            # 4号（实际时间） 且 超时：变红色
+                            bg_color = "#FFFF00"
+                            fg_color = "#000000"
+                        elif row_idx == 4 :
+                            bg_color = "#00FFFF"
+                            fg_color = "#000000"
+                        elif row_idx in (2, 3):
+                            # 4号正常时，以及2号、3号：保持深蓝色
+                            bg_color = "#1e293b"
+                            fg_color = "#ffffff"
+                        elif color == "red":
+                            bg_color = "#FF0000"  # ★ 这里就是高报警的红色
+                            fg_color = "#000000"  # ★ 这里是文字的颜色（黑字）
+                        elif color == "orange":
+                            bg_color = "#fbbf24"  # ★ 这里是低报警的橙色
+                            fg_color = "#000000"
+                        elif color == "green":
+                            bg_color = "#4ade80"  # ★ 这里是正常的绿色
+                            fg_color = "#000000"
+                        elif color == "gray":
+                            bg_color = "#e2e8f0"  # ★ 这里是无效数据的灰色
+                            fg_color = "#475569"
+                        if bg_color:
+                            lbl.setStyleSheet(f"""
+                                QLabel {{
+                                    background-color: {bg_color};
+                                    color: {fg_color};
+                                    font-weight: {font_weight};
+                                    font-size: 14px;
+                                    border-radius: 6px;
+                                    margin: 2px;
+                                }}
+                            """)
+                        else:
+                            # 纯黑字
+                            lbl.setStyleSheet("background: transparent; color: black; font-size: 14px;")
+                    except RuntimeError:
+                        # 控件已被销毁，直接跳过
+                        pass
+
+                # 依次更新各个格子的数据
                 update_label(2, data.get("batch_no", ""))
-                update_label(3, data.get("set_time", ""))
-                update_label(4, data.get("actual_time", ""))
-                flow_val, flow_color = data.get("flow", ("", "black"))
+                update_label(3, set_time_str)
+                # ★ 将超时结果传给实际时间（第4行）
+                update_label(4, actual_time_str)
+                flow_val, flow_color = data.get("flow", ("", "none"))
                 update_label(5, flow_val, flow_color)
-                depth_val, depth_color = data.get("depth", ("", "black"))
+                depth_val, depth_color = data.get("depth", ("", "none"))
                 update_label(6, depth_val, depth_color)
-                temp_val, temp_color = data.get("temp", ("", "black"))
+
+                temp_val, temp_color = data.get("temp", ("", "none"))
                 update_label(7, temp_val, temp_color)
-                ph_val, ph_color = data.get("ph", ("", "black"))
+
+                ph_val, ph_color = data.get("ph", ("", "none"))
                 update_label(8, ph_val, ph_color)
+
                 update_label(9, data.get("drum_no", ""))
-
-    @safe_slot
-    def _update_car_pos_from_redis(self):
-        try:
-            from common.state import state
-            if not state.conn:
-                return
-            tag_info = PLC_TAGS.get("crane", {}).get("car_position")
-            if not tag_info:
-                return
-            val_str = state.conn.hget(REDIS_TABLENAME1, tag_info["redis"])
-            if val_str is None or val_str in ("init", "None", "NULL", ""):
-                return
-            try:
-                slot_index = int(float(val_str))
-                if 1 <= slot_index <= 7:
-                    self.car_widget.set_car_position(slot_index)
-            except (ValueError, TypeError):
-                pass
-        except Exception:
-            pass
-
 
     @safe_slot
     def _refresh(self, lang=None):
@@ -3330,6 +3831,7 @@ PAGE_REGISTRY = {
     "crane_status": CraneStatusPage,
     "monitor": MonitorPage,
     "alarm": AlarmPage,
+    "operation_log": OperationLogPages,
     "water": WaterPage,
     "conductivity/PH": ConductivityPage,
     "depth": DepthPage,

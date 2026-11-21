@@ -3,16 +3,16 @@ from PyQt6.QtWidgets import (
     QStackedWidget, QLabel, QVBoxLayout, QPushButton, QGraphicsDropShadowEffect,
     QMessageBox, QDialog,QLineEdit
 )
-from PyQt6.QtGui import QIcon, QFont, QColor, QPixmap
+from PyQt6.QtGui import QFont, QColor, QPixmap
 from PyQt6.QtCore import Qt, QTimer
 import time
 
 import database.connect_db
 from config.menu import MENU_TREE, SUPER_ROLES
 from ui.router import Router
-from ui.pages import PAGE_REGISTRY
-from ui.login_dialog import LoginDialog
-from i18n.translator import I18n
+from all_pages import PAGE_REGISTRY
+from login_dialog import LoginDialog
+from translator import I18n
 from common.safe import safe_slot, logger
 from common.state import bind_checkable, state
 from businessclass_lx import RolePermission
@@ -55,135 +55,136 @@ class MainWindow(QMainWindow):
             raise
 
     def _build_ui(self):
-        self.setWindowTitle(I18n.t("app.title"))
-        self.resize(1400, 900)
-        central = QWidget()
-        self.setCentralWidget(central)
-        root = QHBoxLayout(central)
-        root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(0)
+        self.setWindowTitle(I18n.t("app.title"))#设置窗口标题栏文字
+        self.resize(1400, 900)#初始大小宽1400像素x900像素
+        central = QWidget()#创建一个空白的窗口部件
+        self.setCentralWidget(central)#设置中央窗口部件
+        root = QHBoxLayout(central)#水平布局
+        root.setContentsMargins(0, 0, 0, 0)#设置内容边距左上右下
+        root.setSpacing(0)#设置控件之间的间距为0
 
         # ================= 左侧包装器（Logo + 树） =================
-        left_widget = QWidget()
+        left_widget = QWidget()#窗口部件
         left_widget.setFixedWidth(240)
-        left_layout = QVBoxLayout(left_widget)
-        left_layout.setContentsMargins(0, 10, 0, 0)
-        left_layout.setSpacing(10)
+        left_layout = QVBoxLayout(left_widget)#垂直布局
+        left_layout.setContentsMargins(0, 10, 0, 0)#设置内容边距
+        left_layout.setSpacing(10)#设置间距
 
         # 1. 顶部 Logo 图片
-        self.lbl_logo = QLabel()
-        self.lbl_logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_logo.setFixedHeight(50)
-        self.lbl_logo.setStyleSheet("background: transparent;")
+        self.lbl_logo = QLabel()#标签控件
+        self.lbl_logo.setAlignment(Qt.AlignmentFlag.AlignCenter)#设置对齐(对齐标志.居中对齐)
+        self.lbl_logo.setFixedHeight(50)#设置固定高度
+        self.lbl_logo.setStyleSheet("background: transparent;")#设置样式表{背景:透明}
 
-        # ★ 核心修复：改回你真实存在的绝对路径
-        pixmap = QPixmap(r"D:\Taniland_qingxi\icon\log.png")
-        if not pixmap.isNull():
+        pixmap = QPixmap(r"D:\Taniland_qingxi\icon\log.png")#log绝对路径！！
+        if not pixmap.isNull():#如果log不为空
             self.lbl_logo.setPixmap(pixmap.scaledToHeight(50, Qt.TransformationMode.SmoothTransformation))
+            #设置像素图，按高度缩放50，转换模式，平滑转换
         else:
             self.lbl_logo.setText("LOGO")
-            self.lbl_logo.setStyleSheet("font-size: 16px; font-weight: bold;")
-        left_layout.addWidget(self.lbl_logo)
+            self.lbl_logo.setStyleSheet("font-size: 16px; font-weight: bold;")#字大小:16个像素，字体粗细:粗体
+        left_layout.addWidget(self.lbl_logo)#把log添加到左侧布局
 
         # 2. 树菜单
-        self.tree = QTreeWidget()
-        self.tree.setHeaderHidden(True)
-        self.tree.setIndentation(20)
-        self.tree.setFont(QFont("Microsoft YaHei UI", 11))
-        left_layout.addWidget(self.tree)
-
+        self.tree = QTreeWidget()#菜单数部件
+        self.tree.setHeaderHidden(True)#设置隐藏标题
+        self.tree.setIndentation(20)#设置缩进
+        self.tree.setFont(QFont("Microsoft YaHei UI", 11))#设置字体雅黑11号
+        left_layout.addWidget(self.tree)#把菜单添加到左侧布局
         root.addWidget(left_widget)
 
         # ================= 右侧主体 =================
-        right = QWidget()
-        right_layout = QVBoxLayout(right)
-        right_layout.setContentsMargins(0, 0, 0, 0)
-        right_layout.setSpacing(0)
+        right = QWidget()#右侧窗口部件
+        right_layout = QVBoxLayout(right)#垂直布局
+        right_layout.setContentsMargins(0, 0, 0, 0)#设置内容边距
+        right_layout.setSpacing(0)#设置间距
 
-        title_bar = QWidget()
-        title_bar.setObjectName("titleBar")
-        title_layout = QHBoxLayout(title_bar)
-        title_layout.setContentsMargins(0, 0, 16, 0)
-        title_layout.setSpacing(10)
+        title_bar = QWidget()#标题窗口
+        title_bar.setObjectName("titleBar")#设置标题名字
+        title_layout = QHBoxLayout(title_bar)#水平布局
+        title_layout.setContentsMargins(0, 0, 16, 0)#内容边距右边留16给像素
+        title_layout.setSpacing(10)#控件之间间隔10
 
-        self.title_label = QLabel()
-        self.title_label.setObjectName("pageTitle")
-        self.title_label.setFixedHeight(48)
-        self.title_label.setAlignment(Qt.AlignmentFlag.AlignVCenter)
-
-        # ★ 核心修复：去掉 1，改成 addStretch，把右边按钮推到最右侧
+        self.title_label = QLabel()#添加一个标题文字标签
+        self.title_label.setObjectName("pageTitle")#设置控件名字
+        self.title_label.setFixedHeight(48)#设置固定高度，和标题栏等高
+        self.title_label.setAlignment(Qt.AlignmentFlag.AlignVCenter)#文字垂直居中
         title_layout.addWidget(self.title_label)
-        title_layout.addStretch(1)
+        title_layout.addStretch(1)#往布局里面塞个弹簧
         # ================= 新增：天车参数 (只读) =================
         # 1. 设定周期 (蓝色)
-        self.lbl_cycle = QLabel("设定周期(秒)：")
-        self.lbl_cycle.setObjectName("title_param_label")
-        self.input_cycle_time = QLineEdit()
-        self.input_cycle_time.setObjectName("title_param_input_blue")  # <--- 改成蓝色专属ID
-        self.input_cycle_time.setFixedSize(70, 32)  # <--- 宽度70，高度28 (调大)
-        self.input_cycle_time.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.input_cycle_time.setReadOnly(True)
+        self.lbl_cycle = QLabel("设定周期(秒)：")#创建一个文字标签，显示设定周期(秒)
+        self.lbl_cycle.setObjectName("title_param_label")#设置控件名字
+        self.input_cycle_time = QLineEdit()#创建一个编辑框
+        self.input_cycle_time.setObjectName("title_param_input_blue")  # 蓝色专属ID
+        self.input_cycle_time.setFixedSize(70, 32)  # 设置控件宽70，高32
+        self.input_cycle_time.setAlignment(Qt.AlignmentFlag.AlignCenter)#设置对齐，对齐标志，居中对齐
+        self.input_cycle_time.setReadOnly(True)#只读
 
-        title_layout.addWidget(self.lbl_cycle)
-        title_layout.addWidget(self.input_cycle_time)
-        title_layout.addSpacing(5)  # <--- 间距从 15 改成 10 (变紧凑)
+        title_layout.addWidget(self.lbl_cycle)#放入标题栏，水平布局
+        title_layout.addWidget(self.input_cycle_time)#放入标题，栏水平布局
+        title_layout.addSpacing(5)  # 控件添加间距为5
 
         # 2. 运行时间 (绿色)
-        self.lbl_run = QLabel("运行时间(秒)：")
-        self.lbl_run.setObjectName("title_param_label")
-        self.input_run_time = QLineEdit()
-        self.input_run_time.setObjectName("title_param_input_green")  # <--- 改成绿色专属ID
-        self.input_run_time.setFixedSize(70, 32)  # <--- 宽度70，高度28 (调大)
-        self.input_run_time.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.input_run_time.setReadOnly(True)
+        self.lbl_run = QLabel("运行时间(秒)：")#创建一个文字标签，显示运行时间(秒)
+        self.lbl_run.setObjectName("title_param_label")#设置控件名字
+        self.input_run_time = QLineEdit()#创建一个编辑框
+        self.input_run_time.setObjectName("title_param_input_green")  # 绿色专属ID
+        self.input_run_time.setFixedSize(70, 32)#设置控件高70，宽32
+        self.input_run_time.setAlignment(Qt.AlignmentFlag.AlignCenter)#设置第七，对齐标志，居中对齐
+        self.input_run_time.setReadOnly(True)#只读
 
-        title_layout.addWidget(self.lbl_run)
-        title_layout.addWidget(self.input_run_time)
-        title_layout.addSpacing(2)  # <--- 距离故障复位按钮留点空隙
-        # ==========================================================
+        title_layout.addWidget(self.lbl_run)#放入标题栏，水平布局
+        title_layout.addWidget(self.input_run_time)#放入标题栏，水平布局
+        title_layout.addSpacing(2)#添加控件间距
 
-        self.btn_fault_reset = QPushButton()
-        self.btn_fault_reset.setObjectName("btn_fault_reset")
-        self.btn_fault_reset.setMinimumWidth(90)
-        self.btn_fault_reset.setFixedHeight(32)
-        title_layout.addWidget(self.btn_fault_reset)
+        # 3. 复位按钮
+        self.btn_fault_reset = QPushButton()#创建一个按钮
+        self.btn_fault_reset.setObjectName("btn_fault_reset")#设置控件名字
+        self.btn_fault_reset.setMinimumWidth(90)#设置最小宽度，内容多了可以撑开
+        self.btn_fault_reset.setFixedHeight(32)#设置固定高度，和输入框齐平
+        title_layout.addWidget(self.btn_fault_reset)#放入标题栏，水平布局
 
-        self.btn_mute = QPushButton()
-        self.btn_mute.setObjectName("btn_mute")
-        self.btn_mute.setMinimumWidth(80)
-        self.btn_mute.setFixedHeight(32)
-        title_layout.addWidget(self.btn_mute)
+        # 4. 静音按钮
+        self.btn_mute = QPushButton()#创建按钮
+        self.btn_mute.setObjectName("btn_mute")#设置控件名字
+        self.btn_mute.setMinimumWidth(80)#设置最小宽度
+        self.btn_mute.setFixedHeight(32)#设置固定高度
+        title_layout.addWidget(self.btn_mute)#放入标题栏
 
-        # ================= 新增：PLC通讯状态按钮 =================
-        self.btn_plc_status = QPushButton("PLC：离线")  # 默认文本
-        self.btn_plc_status.setMinimumWidth(100)
-        self.btn_plc_status.setFixedHeight(32)
+        # 5. PLC状态按钮 (默认红色)
+        self.btn_plc_status = QPushButton("PLC：离线")  #创建一个按钮，设置默认显示PLC：离线
+        self.btn_plc_status.setMinimumWidth(100)#设置最小宽度
+        self.btn_plc_status.setFixedHeight(32)#设置固定高度
         # 初始默认给个红色样式，等定时器读到数据后会自动变绿
         self.btn_plc_status.setStyleSheet(
             "background-color: #ef4444; color: white; border-radius: 6px; font-weight: bold;")
-        title_layout.addWidget(self.btn_plc_status)
-        # ==========================================================
+        #background-color按钮背景颜色；color字体颜色：white白色；圆角；字体粗体
+        title_layout.addWidget(self.btn_plc_status)#添加到标题栏
 
-        self.btn_mes_status = QPushButton()
-        self.btn_mes_status.setObjectName("ghostBtn")
-        self.btn_mes_status.setMinimumWidth(100)
-        self.btn_mes_status.setFixedHeight(32)
-        self.btn_mes_status.clicked.connect(lambda: self.router.go("mes_config"))
-        title_layout.addWidget(self.btn_mes_status)
+        # 6. MES状态按钮 (绿色)
+        self.btn_mes_status = QPushButton()#创建一个按钮
+        self.btn_mes_status.setObjectName("ghostBtn")#设置控件名字
+        self.btn_mes_status.setMinimumWidth(100)#设置最小宽度
+        self.btn_mes_status.setFixedHeight(32)#设置固定高度
+        self.btn_mes_status.clicked.connect(lambda: self.router.go("mes_config"))#点击跳转到MES配置管理页面
+        title_layout.addWidget(self.btn_mes_status)#添加到标题栏
 
-        self.btn_lang = QPushButton()
-        self.btn_lang.setObjectName("ghostBtn")
-        self.btn_lang.setMinimumWidth(90)
-        self.btn_lang.setFixedHeight(32)
-        self.btn_lang.setCheckable(True)
-        title_layout.addWidget(self.btn_lang)
+        # 7. language按钮 (绿色)
+        self.btn_lang = QPushButton()#创建一个按钮
+        self.btn_lang.setObjectName("ghostBtn")#设置控件名字
+        self.btn_lang.setMinimumWidth(90)#设置最小宽度
+        self.btn_lang.setFixedHeight(32)#设置固定高度
+        self.btn_lang.setCheckable(True)#设置为开关形式
+        title_layout.addWidget(self.btn_lang)#添加到标题栏
 
-        self.btn_user = QPushButton()
-        self.btn_user.setObjectName("ghostBtn")
-        self.btn_user.setMinimumWidth(100)
-        self.btn_user.setFixedHeight(32)
-        self.btn_user.clicked.connect(self._on_user_btn_clicked)
-        title_layout.addWidget(self.btn_user)
+        # 8. 登录按钮 (绿色)
+        self.btn_user = QPushButton()#创建一个按钮
+        self.btn_user.setObjectName("ghostBtn")#设置名字
+        self.btn_user.setMinimumWidth(100)#设置最小宽度
+        self.btn_user.setFixedHeight(32)#设置固定高度
+        self.btn_user.clicked.connect(self._on_user_btn_clicked)#点击
+        title_layout.addWidget(self.btn_user)#添加到标题栏
 
         shadow = QGraphicsDropShadowEffect(self.btn_lang)
         shadow.setBlurRadius(12)
@@ -383,9 +384,7 @@ class MainWindow(QMainWindow):
             return
         self._last_reset_time = time.time()
 
-        self.redis_conn.hset(REDIS_TABLENAME1, "PLC1.DD1.M4310", "False")
-
-        # self.opc_service.write_tag("system", "reset", True, task_name="reset")
+        self.opc_service.write_tag("system", "reset", True, task_name="reset")
         logger.info("[主窗口] 已发送复位指令")
 
     @safe_slot
@@ -451,12 +450,8 @@ class MainWindow(QMainWindow):
             # 如果 Redis 连接断开，直接跳过
             if not state.conn:
                 return
-
-            # 从 Redis 读取 D1000 的值。
-            # 注意：如果你的 Redis 里存的 Key 就是 "D1000"，请把 "PLC1.DD1.D1000" 改成 "D1000"
             plc_val = state.conn.hget(REDIS_TABLENAME1, "PLC1.DD1.D1000")
 
-            # 判断逻辑：如果值为 None，或者字符串是 "None"、"init" 等，说明 PLC 掉线或未初始化
             if plc_val is None or str(plc_val).strip() in ("None", "init", "NULL", ""):
                 self.btn_plc_status.setText(I18n.t("status.plc_off", "PLC：离线"))
                 # 设置成红色背景
@@ -486,13 +481,11 @@ class MainWindow(QMainWindow):
             # 如果找不到，也可以尝试 state.hget("ui_params", "crane_cycle_time")
 
             if cycle_val and str(cycle_val) not in ("None", "NULL", "init", ""):
-                # 如果是浮点数，可以格式化为指定小数位，比如 f"{float(cycle_val):.1f}"
                 self.input_cycle_time.setText(str(cycle_val))
             else:
                 self.input_cycle_time.setText("-")  # 没数据时显示横杠
 
             # ================= 运行时间 =================
-            # 假设你的 key 叫 crane_run_time
             run_val = self.redis_conn.hget(REDIS_TABLENAME1, "PLC1.DD1.D501")
 
             if run_val and str(run_val) not in ("None", "NULL", "init", ""):
@@ -501,5 +494,4 @@ class MainWindow(QMainWindow):
                 self.input_run_time.setText("-")
 
         except Exception as e:
-            # 防止 Redis 断线导致程序崩溃，只记录日志不弹窗
             logger.error(f"获取天车时间数据失败: {e}")
